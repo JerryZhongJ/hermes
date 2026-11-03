@@ -284,6 +284,10 @@ class Interpreter {
       Runtime &runtime,
       PinnedHermesValue *frameRegs,
       const inst::Inst *ip);
+  static ExecutionStatus caseGetByValNOrJump(
+      Runtime &runtime,
+      PinnedHermesValue *frameRegs,
+      const inst::Inst *ip);
   static ExecutionStatus caseGetByValWithReceiver(
       Runtime &runtime,
       PinnedHermesValue *frameRegs,

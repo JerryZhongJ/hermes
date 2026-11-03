@@ -10,6 +10,9 @@
 /// ES7 22.2 TypedArray
 //===----------------------------------------------------------------------===//
 #include "JSLibInternal.h"
+#include <limits>
+#include <cmath>
+#include <algorithm>
 #include "hermes/VM/JSArrayBuffer.h"
 #include "hermes/VM/JSLib/Sorting.h"
 #include "hermes/VM/JSTypedArray.h"
@@ -1223,6 +1226,9 @@ CallResult<HermesValue> typedArrayPrototypeForEach(void *, Runtime &runtime) {
 }
 
 enum class IndexOfMode { includes, indexOf, lastIndexOf };
+#ifdef HERMES_HBC_RUNTIME_TUNING
+__attribute__((aligned(128)))
+#endif
 CallResult<HermesValue> typedArrayPrototypeIndexOf(
     void *ctx,
     Runtime &runtime) {
@@ -1301,6 +1307,42 @@ CallResult<HermesValue> typedArrayPrototypeIndexOf(
     }
   }
   return ret();
+}
+
+OptValue<HermesValue> tryFastTypedArrayNumberIndexOf(
+    Runtime &runtime, HermesValue function, HermesValue receiver, HermesValue search) {
+  auto *callee = dyn_vmcast<NativeFunction>(function);
+  auto *array = dyn_vmcast<JSTypedArrayBase>(receiver);
+  // All three typed search methods share their C++ entry point.
+  if (!callee || callee->getFunctionPtr() != typedArrayPrototypeIndexOf ||
+      callee->getContext() != reinterpret_cast<void *>(
+          static_cast<uintptr_t>(IndexOfMode::indexOf)) ||
+      !array || !array->attached(runtime) || !search.isNumber())
+    return llvh::None;
+  NoAllocScope noAllocs{runtime};
+  const double needle = search.getNumber();
+  const uint32_t length = array->getLength();
+  if (!length)
+    return HermesValue::encodeTrustedNumberValue(-1);
+  if (auto *ints = dyn_vmcast<JSTypedArray<int32_t, CellKind::Int32ArrayKind>>(array)) {
+    if (needle < std::numeric_limits<int32_t>::min() ||
+        needle > std::numeric_limits<int32_t>::max() ||
+        needle != std::trunc(needle))
+      return HermesValue::encodeTrustedNumberValue(-1);
+    auto *begin = ints->begin(runtime);
+    auto *end = begin + length;
+    auto *found = std::find(begin, end, static_cast<int32_t>(needle));
+    return HermesValue::encodeTrustedNumberValue(found == end ? -1 : found - begin);
+  }
+  if (auto *doubles = dyn_vmcast<JSTypedArray<double, CellKind::Float64ArrayKind>>(array)) {
+    if (std::isnan(needle))
+      return HermesValue::encodeTrustedNumberValue(-1);
+    auto *begin = doubles->begin(runtime);
+    auto *end = begin + length;
+    auto *found = std::find(begin, end, needle);
+    return HermesValue::encodeTrustedNumberValue(found == end ? -1 : found - begin);
+  }
+  return llvh::None;
 }
 
 CallResult<HermesValue> typedArrayPrototypeIterator(

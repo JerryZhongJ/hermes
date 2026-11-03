@@ -55,6 +55,24 @@ inline bool isNumericConsumer(Instruction *I) {
   return false;
 }
 
+inline bool isNumericBitwiseConsumer(Instruction *I) {
+  auto *binary = llvh::dyn_cast<BinaryOperatorInst>(I);
+  if (!binary || !binary->getLeftHandSide()->getType().isNumberType() ||
+      !binary->getRightHandSide()->getType().isNumberType())
+    return false;
+  switch (I->getKind()) {
+    case ValueKind::BinaryAndInstKind:
+    case ValueKind::BinaryOrInstKind:
+    case ValueKind::BinaryXorInstKind:
+    case ValueKind::BinaryLeftShiftInstKind:
+    case ValueKind::BinaryRightShiftInstKind:
+    case ValueKind::BinaryUnsignedRightShiftInstKind:
+      return true;
+    default:
+      return false;
+  }
+}
+
 /// A useful consumer of a type guard: numeric consumers for a number guard, or
 /// a non-closure PrStore whose expected type contains the guard type. The
 /// latter lets SH omit the property's runtime type check.

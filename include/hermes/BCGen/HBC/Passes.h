@@ -22,6 +22,59 @@ using llvh::cast;
 using llvh::dyn_cast;
 using llvh::isa;
 
+/// Exclude clearly unprofitable annotation checks before function duplication.
+void selectSpeculativeGuards(Module *M);
+
+/// Prove shapes of local, fully initialized records without runtime binding.
+class EliminateLocalShapeChecks : public FunctionPass {
+ public:
+  EliminateLocalShapeChecks() : FunctionPass("HBCEliminateLocalShapeChecks") {}
+  bool runOnFunction(Function *F) override;
+};
+
+/// Recover inlining after all speculative assumptions have been eliminated.
+class RecoverPrunedInlining : public ModulePass {
+ public:
+  RecoverPrunedInlining() : ModulePass("HBCRecoverPrunedInlining") {}
+  bool runOnModule(Module *M) override;
+};
+
+/// Collapse a mutually recursive PHI component with one external value.
+class SimplifyPhiCycles : public FunctionPass {
+ public:
+  SimplifyPhiCycles() : FunctionPass("HBCSimplifyPhiCycles") {}
+  bool runOnFunction(Function *F) override;
+};
+
+/// Prefer HBC's existing fast paths over low-benefit annotation guards.
+class PruneSpeculativeGuards : public FunctionPass {
+ public:
+  PruneSpeculativeGuards() : FunctionPass("HBCPruneSpeculativeGuards") {}
+  bool runOnFunction(Function *F) override;
+};
+
+/// Reuse a loop's joint shape test while its successful path preserves shapes.
+class HoistSpeculativeLoopGuards : public FunctionPass {
+ public:
+  HoistSpeculativeLoopGuards() : FunctionPass("HBCHoistSpeculativeLoopGuards") {}
+  bool runOnFunction(Function *F) override;
+};
+
+/// Reuse one integer conversion for at least four local Number bitwise uses.
+class ReuseBitwiseUint32 : public FunctionPass {
+ public:
+  ReuseBitwiseUint32() : FunctionPass("HBCReuseBitwiseUint32") {}
+  bool runOnFunction(Function *F) override;
+};
+
+/// Put fallback PHI copies on the guard's failed edge before register allocation.
+class SplitSpeculativeFailureEdges : public FunctionPass {
+ public:
+  SplitSpeculativeFailureEdges()
+      : FunctionPass("HBCSplitSpeculativeFailureEdges") {}
+  bool runOnFunction(Function *F) override;
+};
+
 class LoadConstants : public FunctionPass {
   /// Check whether a particular operand of an instruction may stay
   /// as a literal, either because the corresponding HBC instruction encodes the

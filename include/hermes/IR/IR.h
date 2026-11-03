@@ -2383,8 +2383,8 @@ class Function : public llvh::ilist_node_with_parent<Function, Module>,
   /// Set the function to be noInline.  Useful for certain cases, to
   /// preserve information useful for optimizations that would be erased
   /// by inlining.
-  void setNoInline() {
-    customDirectives_.noInline = true;
+  void setNoInline(bool noInline = true) {
+    customDirectives_.noInline = noInline;
   }
 
   /// The four inlining-related functions below are used only in

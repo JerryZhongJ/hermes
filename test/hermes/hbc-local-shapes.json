@@ -1,0 +1,408 @@
+{
+  "static shapes": {
+    "Pair": {
+      "properties": [
+        {
+          "name": "r",
+          "type": "number"
+        },
+        {
+          "name": "i",
+          "type": "number"
+        }
+      ]
+    },
+    "Container": {
+      "properties": [
+        {
+          "name": "child",
+          "type": "object"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 6,
+          "column": 11
+        },
+        "end": {
+          "line": 6,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 12,
+          "column": 11
+        },
+        "end": {
+          "line": 12,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 17,
+          "column": 18
+        },
+        "end": {
+          "line": 17,
+          "column": 30
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 17,
+          "column": 33
+        },
+        "end": {
+          "line": 17,
+          "column": 45
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 21,
+          "column": 11
+        },
+        "end": {
+          "line": 21,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 25,
+          "column": 11
+        },
+        "end": {
+          "line": 25,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 30,
+          "column": 11
+        },
+        "end": {
+          "line": 30,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 36,
+          "column": 11
+        },
+        "end": {
+          "line": 36,
+          "column": 23
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 57,
+          "column": 38
+        },
+        "end": {
+          "line": 57,
+          "column": 48
+        }
+      },
+      "shape": "Container"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 8,
+          "column": 40
+        },
+        "end": {
+          "line": 8,
+          "column": 41
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 8,
+          "column": 50
+        },
+        "end": {
+          "line": 8,
+          "column": 51
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 14,
+          "column": 10
+        },
+        "end": {
+          "line": 14,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 14,
+          "column": 16
+        },
+        "end": {
+          "line": 14,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 18,
+          "column": 10
+        },
+        "end": {
+          "line": 18,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 18,
+          "column": 16
+        },
+        "end": {
+          "line": 18,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 22,
+          "column": 10
+        },
+        "end": {
+          "line": 22,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 22,
+          "column": 16
+        },
+        "end": {
+          "line": 22,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 26,
+          "column": 3
+        },
+        "end": {
+          "line": 26,
+          "column": 4
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 27,
+          "column": 10
+        },
+        "end": {
+          "line": 27,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 27,
+          "column": 16
+        },
+        "end": {
+          "line": 27,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 33,
+          "column": 10
+        },
+        "end": {
+          "line": 33,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 33,
+          "column": 16
+        },
+        "end": {
+          "line": 33,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 37,
+          "column": 10
+        },
+        "end": {
+          "line": 37,
+          "column": 11
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 37,
+          "column": 16
+        },
+        "end": {
+          "line": 37,
+          "column": 17
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 39,
+          "column": 33
+        },
+        "end": {
+          "line": 39,
+          "column": 34
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 39,
+          "column": 39
+        },
+        "end": {
+          "line": 39,
+          "column": 40
+        }
+      },
+      "shape": "Pair"
+    }
+  ],
+  "type guards": [
+    {
+      "target range": {
+        "file": "hbc-local-shapes.js",
+        "start": {
+          "line": 40,
+          "column": 23
+        },
+        "end": {
+          "line": 40,
+          "column": 24
+        }
+      },
+      "type": "string"
+    }
+  ]
+}

@@ -1,0 +1,172 @@
+{
+  "type guards": [
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 1,
+          "column": 29
+        },
+        "end": {
+          "line": 1,
+          "column": 30
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 2,
+          "column": 30
+        },
+        "end": {
+          "line": 2,
+          "column": 31
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 2,
+          "column": 40
+        },
+        "end": {
+          "line": 2,
+          "column": 41
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 4,
+          "column": 14
+        },
+        "end": {
+          "line": 4,
+          "column": 15
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 4,
+          "column": 37
+        },
+        "end": {
+          "line": 4,
+          "column": 38
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 7,
+          "column": 20
+        },
+        "end": {
+          "line": 7,
+          "column": 21
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 8,
+          "column": 40
+        },
+        "end": {
+          "line": 8,
+          "column": 41
+        }
+      },
+      "type": "string"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 29,
+          "column": 53
+        },
+        "end": {
+          "line": 29,
+          "column": 54
+        }
+      },
+      "type": "string"
+    }
+  ],
+  "static shapes": {
+    "Text": {
+      "properties": [
+        {
+          "name": "text",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 13,
+          "column": 14
+        },
+        "end": {
+          "line": 13,
+          "column": 25
+        }
+      },
+      "shape": "Text"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 8,
+          "column": 31
+        },
+        "end": {
+          "line": 8,
+          "column": 32
+        }
+      },
+      "shape": "Text"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-string.js",
+        "start": {
+          "line": 9,
+          "column": 10
+        },
+        "end": {
+          "line": 9,
+          "column": 11
+        }
+      },
+      "shape": "Text"
+    }
+  ]
+}

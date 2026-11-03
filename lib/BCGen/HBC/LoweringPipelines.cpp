@@ -20,6 +20,7 @@
 #include "hermes/BCGen/Lowering.h"
 #include "hermes/BCGen/MovElimination.h"
 #include "hermes/IR/IRVerifier.h"
+#include "hermes/IRGen/AnnotationLoader.h"
 
 namespace hermes {
 namespace hbc {
@@ -29,6 +30,48 @@ void lowerModuleIR(Module *M, const BytecodeGenerationOptions &options) {
     return;
 
   PassManager PM("HBC Lowering");
+  if (options.optimizationEnabled &&
+      M->getContext().getAnnotations().getAnnotationCount()) {
+    PM.addPass(new PruneSpeculativeGuards());
+    PM.addSimplifyCFG();
+    PM.addInstSimplify();
+    PM.addDCE();
+    PM.addRemoveUselessSpeculativeGuards();
+    PM.addSimplifyCFG();
+    PM.addDCE();
+    PM.addPass(new EliminateLocalShapeChecks());
+    PM.addSimplifyCFG();
+    PM.addDCE();
+    PM.addObjectStackPromotion();
+    PM.addSimpleMem2Reg();
+    PM.addInstSimplify();
+    PM.addDCE();
+    // Guard removal can make a previously cloned callee small enough to
+    // inline again. Recover that opportunity before HBC scope lowering.
+    PM.addPass(new RecoverPrunedInlining());
+    PM.addPass(new SimplifyPhiCycles());
+    PM.addLocalTypeAndStaticShapeInference();
+    PM.addTypeInference();
+    PM.addInstSimplify();
+    PM.addSimplifyCFG();
+    PM.addDCE();
+    PM.addPass(new HoistSpeculativeLoopGuards());
+    PM.addDCE();
+    PM.addSimplifyCFG();
+    // Earlier pruning and inlining can erase the only specialized uses of
+    // another guard. Recheck after the shared continuation has simplified;
+    // pruning selects its ordinary path and never bypasses a needed proof.
+    PM.addPass(new PruneSpeculativeGuards());
+    PM.addSimplifyCFG();
+    PM.addInstSimplify();
+    PM.addDCE();
+  } else if (options.optimizationEnabled) {
+    // The same generic PHI simplification is available to ordinary HBC.
+    PM.addPass(new SimplifyPhiCycles());
+    PM.addInstSimplify();
+    PM.addSimplifyCFG();
+    PM.addDCE();
+  }
   // LowerGeneratorFunction produces ThrowTypeErrorInst, so it should run before
   // PeepholeLowering.
   PM.addLowerGeneratorFunction();
@@ -79,8 +122,15 @@ void lowerModuleIR(Module *M, const BytecodeGenerationOptions &options) {
     // Avoid pushing LIRLoadConstInsts down into individual blocks,
     // preventing their elimination.
     PM.addCSE();
+    PM.addPass(new ReuseBitwiseUint32());
     // Drop unused LoadParamInsts.
     PM.addDCE();
+  }
+  if (options.optimizationEnabled ||
+      M->getContext().getAnnotations().getAnnotationCount()) {
+    // Custom O0 pipelines can insert guards without LowerCondBranch. Keep
+    // their general continuation's PHI copies off the successful edge too.
+    PM.addPass(new SplitSpeculativeFailureEdges());
   }
 
   if (!PM.run(M))
@@ -101,11 +151,11 @@ void lowerAllocatedFunctionIR(
     HVMRegisterAllocator &RA,
     const BytecodeGenerationOptions &options) {
   PassManager PM("HBC LowerAllocatedFunctionIR");
-  if (options.optimizationEnabled) {
-    PM.addPass(new MovElimination(RA));
-    if (options.reorderRegisters) {
-      PM.addPass(createReorderRegisters(RA));
-    }
+  // Register placement is also needed after custom O0 guard insertion: a
+  // large cloned CFG otherwise spills its hot values through Reg8 temporaries.
+  PM.addPass(new MovElimination(RA));
+  if (options.reorderRegisters) {
+    PM.addPass(createReorderRegisters(RA));
   }
   PM.addPass(new LowerStoreInstrs(RA));
   PM.addPass(new InitCallFrame(RA));

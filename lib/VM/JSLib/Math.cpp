@@ -13,6 +13,7 @@
 
 #include "hermes/VM/JSLib/JSLibStorage.h"
 #include "hermes/VM/Operations.h"
+#include "hermes/VM/Runtime-inline.h"
 #include "hermes/VM/SingleObject.h"
 #include "hermes/VM/StringPrimitive.h"
 
@@ -83,19 +84,20 @@ enum class MathKind {
 #undef MATHFUNC_2ARG
   Num2ArgKinds
 };
+typedef double (*Math1ArgFuncPtr)(double);
+static Math1ArgFuncPtr math1ArgFuncs[] = {
+#define MATHFUNC_1ARG(name, func) func,
+#include "MathStdFunctions.def"
+
+#undef MATHFUNC_1ARG
+};
+
 // Implementation of 1-arg Math functions like sin or exp
 // Interprets the ctx pointer as an enum to invoke the
 // corresponding function with the first argument
 
 CallResult<HermesValue> runContextFunc1Arg(void *ctx, Runtime &runtime) {
   NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
-  typedef double (*Math1ArgFuncPtr)(double);
-  static Math1ArgFuncPtr math1ArgFuncs[] = {
-#define MATHFUNC_1ARG(name, func) func,
-#include "MathStdFunctions.def"
-
-#undef MATHFUNC_1ARG
-  };
   assert(
       (uint64_t)ctx < (uint64_t)MathKind::Num1ArgKinds &&
       "runContextFunc1Arg with wrong kind");
@@ -106,6 +108,18 @@ CallResult<HermesValue> runContextFunc1Arg(void *ctx, Runtime &runtime) {
   }
   double arg = res->getNumber();
   return HermesValue::encodeTrustedNumberValue(func(arg));
+}
+
+OptValue<HermesValue> tryFastMathNumberUnary(
+    Runtime &runtime, uint8_t builtinIndex, HermesValue argument) {
+  if (!argument.isNumber())
+    return llvh::None;
+  auto *callee = vmcast<NativeFunction>(runtime.getBuiltinCallable(builtinIndex));
+  if (callee->getFunctionPtr() != runContextFunc1Arg)
+    return llvh::None;
+  const auto kind = reinterpret_cast<uintptr_t>(callee->getContext());
+  return HermesValue::encodeTrustedNumberValue(
+      math1ArgFuncs[kind](argument.getNumber()));
 }
 
 // Implementation of 2-arg Math functions like pow and atan2

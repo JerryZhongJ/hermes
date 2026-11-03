@@ -27,7 +27,7 @@ void Runtime::dumpOpcodeStats(llvh::raw_ostream &os) const {
   std::ostringstream stream;
   // Get all non-zero occurrence opcodes.
   std::vector<size_t> idx;
-  for (size_t i = 0; i < static_cast<uint32_t>(inst::OpCode::_last); ++i) {
+  for (size_t i = 0; i < inst::kNumOpcodes; ++i) {
     if (opcodeExecuteFrequency[i])
       idx.push_back(i);
   }

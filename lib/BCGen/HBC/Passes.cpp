@@ -15,9 +15,18 @@
 #include "hermes/BCGen/MovElimination.h"
 #include "hermes/BCGen/RegAlloc.h"
 #include "hermes/IR/IRUtils.h"
+#include "hermes/IR/Analysis.h"
+#include "hermes/IR/CFG.h"
+#include "hermes/IRGen/AnnotationLoader.h"
+#include "hermes/Optimizer/PassManager/PassManager.h"
+#include "hermes/Optimizer/Scalar/SpeculativeGuardUtils.h"
+#include "hermes/Support/Conversions.h"
 #include "hermes/Support/Statistic.h"
 
 #include "llvh/ADT/SetVector.h"
+
+#include <algorithm>
+#include <memory>
 
 #define DEBUG_TYPE "hbc-backend"
 
@@ -27,6 +36,58 @@ namespace hermes {
 namespace hbc {
 
 namespace {
+// An inherited typed load relies jointly on absence in the child's own shape
+// and the parent's data slot. Keep both proofs before typed loads can fold.
+void pinInheritedShapeRegions(Function &F) {
+  for (auto &BB : F) {
+    for (auto &I : BB) {
+      auto *parentCheck = llvh::dyn_cast<HasStaticShapeInst>(&I);
+      if (!parentCheck || parentCheck->getAnnotationId() < 0)
+        continue;
+      auto *parent = llvh::dyn_cast<LoadParentInst>(parentCheck->getArgument());
+      if (!parent)
+        continue;
+      auto *child = parent->getObject();
+      llvh::SmallPtrSet<Value *, 16> aliases{child};
+      Value *slot = nullptr;
+      if (auto *load = llvh::dyn_cast<LoadFrameInst>(child))
+        slot = load->getLoadVariable();
+      else if (auto *load = llvh::dyn_cast<LoadStackInst>(child))
+        slot = load->getSingleOperand();
+      if (slot)
+        for (auto *alias : slot->getUsers())
+          if (alias->getParent()->getParent() == &F &&
+              (llvh::isa<LoadFrameInst>(alias) || llvh::isa<LoadStackInst>(alias)))
+            aliases.insert(alias);
+      for (auto *user : child->getUsers()) {
+        auto *ownCheck = llvh::dyn_cast<HasStaticShapeInst>(user);
+        if (!ownCheck || ownCheck->getAnnotationId() < 0)
+          continue;
+        unsigned reads = 0;
+        for (auto *alias : aliases) {
+          for (auto *use : alias->getUsers()) {
+            auto *load = llvh::dyn_cast<BaseLoadPropertyInst>(use);
+            if (!load || load->getObject() != alias)
+              continue;
+            auto *name = llvh::dyn_cast<LiteralString>(load->getProperty());
+            if (!name || ownCheck->getShape()->getData()->hasProperty(name->getValue()))
+              continue;
+            auto *desc = parentCheck->getShape()->getData();
+            int index = desc->getPropertyIndex(name->getValue());
+            if (index >= 0 && desc->getPropertyKind(index) == PropertyKind::Data)
+              ++reads;
+          }
+        }
+        // One ordinary cached GetById cannot amortize the joint checks.
+        if (reads > 1) {
+          ownCheck->setPinned(true);
+          parentCheck->setPinned(true);
+        }
+      }
+    }
+  }
+}
+
 // Get the next instruction(s) after this Instruction. Creates branches as
 // necessary.
 llvh::SmallVector<Instruction *, 4> getInsertionPointsAfter(
@@ -58,6 +119,1229 @@ llvh::SmallVector<Instruction *, 4> getInsertionPointsAfter(
 }
 
 } // namespace
+
+namespace {
+// A function's module/code identity is immutable to JS. Delay its pure check
+// until argument evaluation finishes, specialize just this call, then rejoin.
+// Shape checks cannot use this rule because arguments may change a shape.
+void localizeSingleCallGuards(Function &F) {
+  for (auto &BB : F)
+    for (auto &I : BB)
+      if (llvh::isa<TryStartInst>(&I) || llvh::isa<CatchInst>(&I))
+        return;
+  llvh::SmallVector<HasClosureTargetInst *, 8> checks;
+  for (auto &BB : F)
+    for (auto &I : BB)
+      if (auto *check = llvh::dyn_cast<HasClosureTargetInst>(&I);
+          check && check->getAnnotationId() >= 0 && !check->getNumUsers())
+        checks.push_back(check);
+  auto originalValue = [](Value *value) {
+    while (auto *copy = llvh::dyn_cast<Instruction>(value)) {
+      auto *mov = asMovLike(copy);
+      if (!mov)
+        break;
+      value = mov->getSingleOperand();
+    }
+    return value;
+  };
+  IRBuilder builder(F.getParent());
+  auto split = [&](BasicBlock::iterator it) {
+    auto *previous = it->getParent();
+    auto *continuation = builder.createBasicBlock(&F);
+    builder.setInsertionBlock(continuation);
+    while (it != previous->end()) {
+      auto *instruction = &*it++;
+      builder.transferInstructionToCurrentBlock(instruction);
+    }
+    for (auto *successor : successors(continuation))
+      updateIncomingPhiValues(successor, previous, continuation);
+    builder.setInsertionBlock(previous);
+    builder.createBranchInst(continuation);
+    return continuation;
+  };
+  for (auto *check : checks) {
+    auto *value = originalValue(check->getArgument());
+    llvh::SmallVector<Value *, 8> pending{value};
+    llvh::SmallPtrSet<Value *, 16> visited;
+    CallInst *call = nullptr;
+    bool otherUse = false;
+    while (!pending.empty()) {
+      auto *alias = pending.pop_back_val();
+      if (!visited.insert(alias).second)
+        continue;
+      for (auto *user : alias->getUsers()) {
+        if (user == check)
+          continue;
+        if (isPropagator(user) && !llvh::isa<PhiInst>(user)) {
+          pending.push_back(user);
+          continue;
+        }
+        auto *candidate = llvh::dyn_cast<CallInst>(user);
+        if (!candidate || originalValue(candidate->getCallee()) != value ||
+            !llvh::isa<LiteralUndefined>(candidate->getNewTarget()) ||
+            (call && call != candidate)) {
+          otherUse = true;
+          continue;
+        }
+        call = candidate;
+      }
+    }
+    if (otherUse || !call || call->getParent() != check->getParent())
+      continue;
+    auto *next = check->getNextNode();
+    while (next && next != call)
+      next = next->getNextNode();
+    if (!next)
+      continue;
+    check->moveBefore(call);
+    auto *entry = check->getParent();
+    auto *slow = split(call->getIterator());
+    auto afterCall = call->getIterator();
+    ++afterCall;
+    auto *join = split(afterCall);
+    auto *fast = builder.createBasicBlock(&F);
+    builder.setInsertionBlock(fast);
+    builder.setLocation(check->getLocation());
+    auto *narrow = builder.createUnionNarrowTrustedInst(
+        check->getArgument(), Type::createObject(), check->getClosureTarget());
+    llvh::SmallVector<Value *, 8> operands;
+    for (unsigned i = 0; i < call->getNumOperands(); ++i)
+      operands.push_back(static_cast<Instruction *>(call)->getOperand(i));
+    auto *specialized = llvh::cast<CallInst>(builder.cloneInst(call, operands));
+    specialized->setCallee(narrow);
+    builder.createBranchInst(join);
+    entry->getTerminator()->eraseFromParent();
+    builder.setInsertionBlock(entry);
+    auto *branch = builder.createCondBranchInst(check, fast, slow);
+    branch->setLikelihood(BranchLikelihood::LikelyTrue);
+    if (call->getNumUsers()) {
+      builder.setInsertionPoint(&join->front());
+      auto *result = builder.createPhiInst();
+      call->replaceAllUsesWith(result);
+      result->addEntry(specialized, fast);
+      result->addEntry(call, slow);
+    }
+  }
+}
+} // namespace
+
+static void selectSpeculativeGuardsImpl(Module *M) {
+  if (!M->getContext().getAnnotations().getAnnotationCount())
+    return;
+  IRBuilder::InstructionDestroyer destroyer;
+  for (auto &F : *M) {
+    localizeSingleCallGuards(F);
+    pinInheritedShapeRegions(F);
+    bool usesShapes = false;
+    for (auto &BB : F)
+      for (auto &I : BB)
+        if (auto *shape = llvh::dyn_cast<HasStaticShapeInst>(&I))
+          usesShapes |= shape->getAnnotationId() >= 0;
+    std::unique_ptr<DominanceInfo> loopDominance;
+    std::unique_ptr<LoopAnalysis> loops;
+    auto loopHeader = [&](Instruction *inst) {
+      if (!loops) {
+        loopDominance = std::make_unique<DominanceInfo>(&F);
+        loops = std::make_unique<LoopAnalysis>(&F, *loopDominance);
+      }
+      return loops->getLoopHeader(inst->getParent());
+    };
+    for (auto &BB : F) {
+      for (auto &I : BB) {
+        // IRGen annotation checks are unused until InsertGuard builds their
+        // branches. Source-level conditions already have users.
+        if (I.getNumUsers())
+          continue;
+        if (auto *check = llvh::dyn_cast<TypeOfIsInst>(&I)) {
+          if (check->getAnnotationId() >= 0 &&
+              check->getTypes()->getData() == TypeOfIsTypes().withBoolean(true)) {
+            bool otherUse = false;
+            llvh::SmallPtrSet<Instruction *, 4> comparisons;
+            llvh::SmallVector<Value *, 8> values{check->getArgument()};
+            llvh::SmallPtrSet<Value *, 16> visited;
+            while (!values.empty()) {
+              auto *value = values.pop_back_val();
+              if (!visited.insert(value).second)
+                continue;
+              walkReachableConsumers(value, [&](Instruction *user) {
+                if (user == check || isPropagator(user) ||
+                    llvh::isa<StoreStackInst>(user) ||
+                    llvh::isa<LoadStackInst>(user) ||
+                    llvh::isa<AllocStackInst>(user))
+                  return;
+                if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                    annotation && annotation->getAnnotationId() >= 0 &&
+                    !annotation->getNumUsers())
+                  return;
+                if (auto *store = llvh::dyn_cast<StoreFrameInst>(user)) {
+                  // Before stack promotion, a local assignment is a frame
+                  // store. Search all its reads for possible benefit; this
+                  // does not assume they all contain this particular value.
+                  for (auto *use : store->getVariable()->getUsers()) {
+                    if (auto *load = llvh::dyn_cast<LoadFrameInst>(use))
+                      values.push_back(load);
+                    else if (!llvh::isa<StoreFrameInst>(use))
+                      otherUse = true;
+                  }
+                  return;
+                }
+                if (llvh::isa<CondBranchInst>(user) ||
+                    user->getKind() == ValueKind::UnaryBangInstKind)
+                  return;
+                if (auto *binary = llvh::dyn_cast<BinaryOperatorInst>(user);
+                    binary &&
+                    (binary->getKind() == ValueKind::BinaryStrictlyEqualInstKind ||
+                     binary->getKind() == ValueKind::BinaryStrictlyNotEqualInstKind) &&
+                    (llvh::isa<LiteralBool>(binary->getLeftHandSide()) ||
+                     llvh::isa<LiteralBool>(binary->getRightHandSide()))) {
+                  comparisons.insert(user);
+                  return;
+                }
+                otherUse = true;
+              });
+            }
+            // Ordinary HBC already handles truthiness and strict Boolean
+            // comparisons. Avoid cloning a continuation for that lone use.
+            if (!otherUse && comparisons.size() <= 1)
+              destroyer.add(check);
+            continue;
+          }
+          if (check->getAnnotationId() >= 0 &&
+              check->getTypes()->getData() == TypeOfIsTypes().withString(true)) {
+            bool otherUse = false;
+            llvh::SmallPtrSet<Instruction *, 4> additions;
+            walkReachableConsumers(check->getArgument(), [&](Instruction *user) {
+              if (user == check || isPropagator(user) ||
+                  llvh::isa<StoreStackInst>(user) ||
+                  llvh::isa<LoadStackInst>(user) ||
+                  llvh::isa<AllocStackInst>(user))
+                return;
+              if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                  annotation && annotation->getAnnotationId() >= 0 &&
+                  !annotation->getNumUsers())
+                return;
+              if (user->getKind() == ValueKind::BinaryStrictlyEqualInstKind ||
+                  user->getKind() == ValueKind::BinaryStrictlyNotEqualInstKind)
+                return;
+              if (auto *comparison = llvh::dyn_cast<BinaryOperatorInst>(user);
+                  comparison &&
+                  (user->getKind() == ValueKind::BinaryEqualInstKind ||
+                   user->getKind() == ValueKind::BinaryNotEqualInstKind) &&
+                  (comparison->getLeftHandSide()->getType().isStringType() ||
+                   comparison->getRightHandSide()->getType().isStringType()))
+                return;
+              if (user->getKind() == ValueKind::BinaryAddInstKind) {
+                auto *add = llvh::cast<BinaryOperatorInst>(user);
+                Value *other = add->getLeftHandSide() == check->getArgument()
+                    ? add->getRightHandSide() : add->getLeftHandSide();
+                auto *priorAdd = llvh::dyn_cast<BinaryOperatorInst>(other);
+                bool concatenation = priorAdd &&
+                    priorAdd->getKind() == ValueKind::BinaryAddInstKind &&
+                    (priorAdd->getLeftHandSide()->getType().isStringType() ||
+                     priorAdd->getRightHandSide()->getType().isStringType());
+                if (other->getType().isStringType() || concatenation) {
+                  additions.insert(user);
+                  return;
+                }
+              }
+              otherUse = true;
+            });
+            // Strict equality already handles types; no HBC string-specific
+            // operation is unlocked by cloning this control-flow region.
+            // A lone concatenation also has an ordinary string fast path;
+            // avoid cloning its continuation just to select one AddS. Keep
+            // facts that may enable reuse of surrounding shape checks.
+            if (!otherUse && additions.size() <= 1 &&
+                (additions.empty() || !usesShapes))
+              destroyer.add(check);
+            continue;
+          }
+          if (check->getAnnotationId() < 0 ||
+              check->getTypes()->getData() != TypeOfIsTypes().withNumber(true) ||
+              !check->getArgument()->tracksUsers())
+            continue;
+          llvh::SmallPtrSet<Instruction *, 4> arithmetic;
+          bool otherUse = false;
+          bool amortized = false;
+          if (usesShapes) {
+            // A scalar check can make a whole loop non-executing-JS and
+            // enable reuse of its shape guards. Keep the previous direct
+            // consumer policy when that indirect benefit is possible.
+            for (auto *user : check->getArgument()->getUsers()) {
+              if (user == check)
+                continue;
+              switch (user->getKind()) {
+                case ValueKind::BinaryAddInstKind:
+                case ValueKind::BinarySubtractInstKind:
+                case ValueKind::BinaryMultiplyInstKind:
+                case ValueKind::BinaryDivideInstKind:
+                case ValueKind::BinaryModuloInstKind:
+                  arithmetic.insert(user);
+                  break;
+                default:
+                  otherUse = true;
+                  break;
+              }
+            }
+          } else {
+            llvh::SmallVector<Value *, 8> values{check->getArgument()};
+            llvh::SmallPtrSet<Value *, 16> visited;
+            while (!values.empty()) {
+              auto *value = values.pop_back_val();
+              if (!visited.insert(value).second)
+                continue;
+              walkReachableConsumers(value, [&](Instruction *user) {
+                if (user == check || isPropagator(user) ||
+                    llvh::isa<StoreStackInst>(user) ||
+                    llvh::isa<LoadStackInst>(user) ||
+                    llvh::isa<AllocStackInst>(user))
+                  return;
+                if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                    annotation && annotation->getAnnotationId() >= 0 &&
+                    !annotation->getNumUsers())
+                  return;
+                if (auto *store = llvh::dyn_cast<StoreFrameInst>(user)) {
+                  for (auto *use : store->getVariable()->getUsers()) {
+                    if (auto *load = llvh::dyn_cast<LoadFrameInst>(use);
+                        load && load->getParent()->getParent() == &F)
+                      values.push_back(load);
+                    else if (!llvh::isa<StoreFrameInst>(use))
+                      otherUse = true;
+                  }
+                  return;
+                }
+                // Passing an argument to an opaque this-method with an unused
+                // result does not select a numeric operation in this caller.
+                // Preserve known/guarded targets and calls in a hot loop.
+                if (auto *call = llvh::dyn_cast<CallInst>(user);
+                    call && !call->getNumUsers() &&
+                    llvh::isa<EmptySentinel>(call->getTarget())) {
+                  auto *callee =
+                      llvh::dyn_cast<LoadPropertyInst>(call->getCallee());
+                  if (callee && llvh::isa<CoerceThisNSInst>(callee->getObject())) {
+                    bool guardedTarget = false;
+                    for (auto *use : callee->getUsers())
+                      guardedTarget |= llvh::isa<HasClosureTargetInst>(use);
+                  if (!guardedTarget && !loopHeader(call))
+                      return;
+                  }
+                }
+                amortized |= loopHeader(user) &&
+                    loopHeader(check) != loopHeader(user) &&
+                    loopDominance->properlyDominates(check, user);
+                switch (user->getKind()) {
+                  // HBC's ordinary comparison branch already checks both
+                  // numeric operands together. An external guard replaces
+                  // that cheap check with another branch and cloned CFG.
+                  case ValueKind::BinaryLessThanInstKind:
+                  case ValueKind::BinaryLessThanOrEqualInstKind:
+                  case ValueKind::BinaryGreaterThanInstKind:
+                  case ValueKind::BinaryGreaterThanOrEqualInstKind:
+                  case ValueKind::BinaryEqualInstKind:
+                  case ValueKind::BinaryNotEqualInstKind:
+                  case ValueKind::BinaryStrictlyEqualInstKind:
+                  case ValueKind::BinaryStrictlyNotEqualInstKind: {
+                    auto *comparison = llvh::cast<BinaryOperatorInst>(user);
+                    auto ordinaryNumericInput = [](Value *value) {
+                      return value->getType().isAnyType() ||
+                          value->getType().isNumberType();
+                    };
+                    // Keep assumptions that can enable constant conversion or
+                    // simplification against a known non-number operand.
+                    otherUse |= !ordinaryNumericInput(comparison->getLeftHandSide()) ||
+                        !ordinaryNumericInput(comparison->getRightHandSide());
+                    break;
+                  }
+                  case ValueKind::BinaryAddInstKind:
+                  case ValueKind::BinarySubtractInstKind:
+                  case ValueKind::BinaryMultiplyInstKind:
+                  case ValueKind::BinaryDivideInstKind:
+                  case ValueKind::BinaryModuloInstKind:
+                  case ValueKind::UnaryIncInstKind:
+                  case ValueKind::UnaryDecInstKind:
+                  case ValueKind::BinaryAndInstKind:
+                  case ValueKind::BinaryOrInstKind:
+                  case ValueKind::BinaryXorInstKind:
+                  case ValueKind::BinaryLeftShiftInstKind:
+                  case ValueKind::BinaryRightShiftInstKind:
+                  case ValueKind::BinaryUnsignedRightShiftInstKind:
+                    arithmetic.insert(user);
+                    break;
+                  default:
+                    otherUse = true;
+                    break;
+                }
+              });
+            }
+          }
+          if (!otherUse && !amortized && arithmetic.size() <= 1)
+            destroyer.add(check);
+        } else if (auto *check = llvh::dyn_cast<HasStaticShapeInst>(&I)) {
+          if (check->getAnnotationId() < 0 ||
+              !check->getArgument()->tracksUsers())
+            continue;
+          if (check->isPinned())
+            continue;
+          bool useful = false;
+          BaseLoadPropertyInst *singleRead = nullptr;
+          bool onlyOneRead = true;
+          BaseStorePropertyInst *singleWrite = nullptr;
+          bool onlyOneWrite = true;
+          for (auto *user : check->getArgument()->getUsers()) {
+            if (user == check || llvh::isa<TrySetStaticShapeInst>(user))
+              continue;
+            Value *property = nullptr;
+            if (auto *load = llvh::dyn_cast<BaseLoadPropertyInst>(user);
+                load && load->getObject() == check->getArgument())
+              property = load->getProperty();
+            else if (auto *store = llvh::dyn_cast<BaseStorePropertyInst>(user);
+                     store && store->getObject() == check->getArgument())
+              property = store->getProperty();
+            if (auto *load = llvh::dyn_cast<BaseLoadPropertyInst>(user);
+                load && load->getObject() == check->getArgument()) {
+              onlyOneRead &= singleRead == nullptr;
+              singleRead = load;
+            } else {
+              onlyOneRead = false;
+            }
+            if (auto *store = llvh::dyn_cast<BaseStorePropertyInst>(user);
+                store && store->getObject() == check->getArgument()) {
+              onlyOneWrite &= singleWrite == nullptr;
+              singleWrite = store;
+            } else {
+              onlyOneWrite = false;
+            }
+            auto *name = llvh::dyn_cast_or_null<LiteralString>(property);
+            useful |= !name ||
+                check->getShape()->getData()->hasProperty(name->getValue());
+          }
+          // A single-block setter cannot amortize a separate shape test
+          // over the ordinary write cache. Longer functions may reuse a
+          // layout through other loads of the receiver, so leave them alone.
+          if (onlyOneWrite && singleWrite &&
+              F.size() == 1 &&
+              F.getProhibitInvoke() != Function::ProhibitInvoke::ProhibitCall &&
+              llvh::isa<ReturnInst>(F.front().getTerminator()) &&
+              llvh::isa<LiteralString>(singleWrite->getProperty())) {
+            destroyer.add(check);
+            continue;
+          }
+          // A lone numeric slot feeding a generic global accumulation does
+          // not amortize a guard over HBC's existing property/add caches.
+          if (onlyOneRead && singleRead) {
+            auto *fieldName =
+                llvh::dyn_cast<LiteralString>(singleRead->getProperty());
+            int fieldSlot = fieldName
+                ? check->getShape()->getData()->getPropertyIndex(
+                      fieldName->getValue())
+                : -1;
+            bool onlyNumericEquality = fieldSlot >= 0 &&
+                check->getShape()->getData()->getPropertyType(fieldSlot)
+                    .isNumberType();
+            bool hasEquality = false;
+            bool knownNonNumber = false;
+            walkReachableConsumers(singleRead, [&](Instruction *user) {
+              if (isPropagator(user) || llvh::isa<StoreStackInst>(user) ||
+                  llvh::isa<LoadStackInst>(user) ||
+                  llvh::isa<AllocStackInst>(user))
+                return;
+              if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                  annotation && annotation->getAnnotationId() >= 0 &&
+                  !annotation->getNumUsers())
+                return;
+              auto *comparison = llvh::dyn_cast<BinaryOperatorInst>(user);
+              if (!comparison ||
+                  (user->getKind() != ValueKind::BinaryStrictlyEqualInstKind &&
+                   user->getKind() != ValueKind::BinaryStrictlyNotEqualInstKind)) {
+                onlyNumericEquality = false;
+                return;
+              }
+              hasEquality = true;
+              for (auto *operand : {comparison->getLeftHandSide(),
+                                    comparison->getRightHandSide()})
+                knownNonNumber |= !operand->getType().isAnyType() &&
+                    !operand->getType().isNumberType();
+            });
+            if (onlyNumericEquality && hasEquality) {
+              if (knownNonNumber) {
+                // Folding this comparison can erase the typed load. Keep the
+                // guard that justified the fold, including its generic path.
+                check->setPinned(true);
+                continue;
+              }
+              Value *slot = nullptr;
+              if (auto *load = llvh::dyn_cast<LoadFrameInst>(
+                      check->getArgument()))
+                slot = load->getLoadVariable();
+              else if (auto *load = llvh::dyn_cast<LoadStackInst>(
+                           check->getArgument()))
+                slot = load->getSingleOperand();
+              bool reusedReceiver = false;
+              if (slot) {
+                for (auto *alias : slot->getUsers()) {
+                  if (alias->getParent()->getParent() != &F ||
+                      (!llvh::isa<LoadFrameInst>(alias) &&
+                       !llvh::isa<LoadStackInst>(alias)))
+                    continue;
+                  for (auto *user : alias->getUsers())
+                    if (auto *read = llvh::dyn_cast<BaseLoadPropertyInst>(user))
+                      reusedReceiver |= read != singleRead &&
+                          read->getObject() == alias;
+                }
+              }
+              if (reusedReceiver)
+                continue;
+              DominanceInfo dominance(&F);
+              LoopAnalysis loops(&F, dominance);
+              // Strict equality already uses the same HBC instruction. Keep
+              // loop facts that could amortize layout checks, and comparisons
+              // against known non-numbers that can fold after narrowing.
+              if (!loops.getLoopHeader(check->getParent()) &&
+                  !loops.getLoopHeader(singleRead->getParent())) {
+                destroyer.add(check);
+                continue;
+              }
+            }
+            bool onlyReturns = true;
+            bool hasReturn = false;
+            walkReachableConsumers(singleRead, [&](Instruction *user) {
+              if (isPropagator(user) ||
+                  llvh::isa<StoreStackInst>(user) ||
+                  llvh::isa<LoadStackInst>(user) ||
+                  llvh::isa<AllocStackInst>(user))
+                return;
+              if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                  annotation && annotation->getAnnotationId() >= 0 &&
+                  !annotation->getNumUsers())
+                return;
+              hasReturn |= llvh::isa<ReturnInst>(user);
+              onlyReturns &= llvh::isa<ReturnInst>(user);
+            });
+            // A single returned field unlocks no typed computation. Keep
+            // the ordinary cached property read instead of cloning this
+            // function around a separate shape test and slot read.
+            if (onlyReturns && hasReturn) {
+              destroyer.add(check);
+              continue;
+            }
+            Instruction *consumer = nullptr;
+            bool singleConsumer = true;
+            for (auto *user : singleRead->getUsers()) {
+              if (auto *annotation = llvh::dyn_cast<TypeOfIsInst>(user);
+                  annotation && annotation->getAnnotationId() >= 0 &&
+                  !annotation->getNumUsers())
+                continue;
+              singleConsumer &= !consumer || consumer == user;
+              consumer = user;
+            }
+            auto *name = llvh::dyn_cast<LiteralString>(singleRead->getProperty());
+            auto *add = singleConsumer
+                ? llvh::dyn_cast_or_null<BinaryOperatorInst>(consumer)
+                : nullptr;
+            int index = name ? check->getShape()->getData()->getPropertyIndex(
+                                   name->getValue()) : -1;
+            auto *store = add && add->hasOneUser()
+                ? llvh::dyn_cast<BaseStorePropertyInst>(add->getUsers()[0])
+                : nullptr;
+            if (index >= 0 && add && store &&
+                llvh::isa<GlobalObject>(store->getObject()) &&
+                add->getKind() == ValueKind::BinaryAddInstKind &&
+                check->getShape()->getData()->getPropertyType(index).isNumberType()) {
+              Value *other = add->getLeftHandSide() == singleRead
+                  ? add->getRightHandSide() : add->getLeftHandSide();
+              if (other->getType().isAnyType())
+                useful = false;
+            }
+          }
+          if (!useful)
+            destroyer.add(check);
+        }
+      }
+    }
+  }
+}
+
+void selectSpeculativeGuards(Module *M) {
+  selectSpeculativeGuardsImpl(M);
+  if (!M->getContext().getAnnotations().getAnnotationCount())
+    return;
+  // Promote local storage after selection has released its deleted checks,
+  // before InsertGuard duplicates the function and repairs its SSA values.
+  PassManager stackPromotion("HBC pre-guard local stack promotion");
+  stackPromotion.addSimpleStackPromotion();
+  stackPromotion.run(M);
+  PassManager localSSA("HBC pre-guard bounded SSA");
+  localSSA.addSimpleMem2Reg();
+  for (auto &F : *M) {
+    // Large CFGs can create thousands of PHIs before both paths are cloned.
+    // Keep their original later SSA pipeline instead of duplicating that state.
+    if (F.size() <= 256)
+      localSSA.run(&F);
+  }
+}
+
+bool EliminateLocalShapeChecks::runOnFunction(Function *F) {
+  DominanceInfo dominance(F);
+  IRBuilder builder(F);
+  IRBuilder::InstructionDestroyer destroyer;
+  llvh::SmallPtrSet<Instruction *, 32> processed;
+  bool changed = false;
+  for (auto &BB : *F) {
+    for (auto &I : BB) {
+      auto *root = llvh::dyn_cast<HasStaticShapeInst>(&I);
+      if (!root || processed.count(root) || root->getAnnotationId() < 0)
+        continue;
+      auto *shape = root->getShape();
+      auto *desc = shape->getData();
+      llvh::SmallVector<Value *, 16> work{root->getArgument()};
+      llvh::SmallPtrSet<Instruction *, 32> aliases;
+      llvh::SmallPtrSet<Instruction *, 16> stores;
+      llvh::SmallVector<Instruction *, 8> updates;
+      llvh::SmallVector<AllocObjectLiteralInst *, 4> allocs;
+      llvh::SmallPtrSet<HasStaticShapeInst *, 8> checks;
+      llvh::SmallPtrSet<TrySetStaticShapeInst *, 4> bindings;
+      // Phi aliases may join distinct fresh records. Every incoming allocation
+      // must have the same layout and fully initialized compatible fields.
+      // A fresh record cannot escape. Updates to existing own data fields are
+      // allowed when every write preserves the field and load types.
+      bool local = true;
+      while (!work.empty() && local) {
+        auto *value = llvh::dyn_cast<Instruction>(work.pop_back_val());
+        if (!value) { local = false; break; }
+        if (!aliases.insert(value).second)
+          continue;
+        if (auto *alloc = llvh::dyn_cast<AllocObjectLiteralInst>(value)) {
+          local &= llvh::isa<EmptySentinel>(alloc->getParentObject());
+          allocs.push_back(alloc);
+        } else if (auto *phi = llvh::dyn_cast<PhiInst>(value)) {
+          for (unsigned n = 0; n < phi->getNumEntries(); ++n)
+            work.push_back(phi->getEntry(n).first);
+        } else if (auto *mov = asMovLike(value)) {
+          work.push_back(mov->getSingleOperand());
+        } else {
+          local = false;
+          break;
+        }
+        for (auto *user : value->getUsers()) {
+          if (isPropagator(user)) {
+            work.push_back(user);
+          } else if (auto *check = llvh::dyn_cast<HasStaticShapeInst>(user)) {
+            local &= check->getArgument() == value &&
+                check->getShape() == shape && check->getAnnotationId() >= 0 &&
+                !check->isPinned();
+            checks.insert(check);
+          } else if (auto *binding = llvh::dyn_cast<TrySetStaticShapeInst>(user)) {
+            local &= binding->getObject() == value && binding->getShape() == shape;
+            bindings.insert(binding);
+          } else if (auto *load = llvh::dyn_cast<PrLoadInst>(user)) {
+            size_t slot = load->getPropIndex();
+            local &= load->getObject() == value && slot < desc->size() &&
+                desc->getPropertyName(slot) == load->getPropName()->getValue();
+          } else if (auto *load = llvh::dyn_cast<LoadPropertyInst>(user)) {
+            auto *name = llvh::dyn_cast<LiteralString>(load->getProperty());
+            local &= load->getObject() == value && name &&
+                desc->hasProperty(name->getValue());
+          } else if (auto *store = llvh::dyn_cast<PrStoreInst>(user)) {
+            size_t slot = store->getPropIndex();
+            local &= store->getObject() == value &&
+                store->getStoredValue() != value && !store->getTargetFunc() &&
+                slot < desc->size() &&
+                desc->getPropertyName(slot) == store->getPropName()->getValue();
+            stores.insert(store);
+            updates.push_back(store);
+          } else if (auto *store = llvh::dyn_cast<StorePropertyInst>(user)) {
+            auto *name = llvh::dyn_cast<LiteralString>(store->getProperty());
+            local &= store->getObject() == value &&
+                store->getStoredValue() != value && name &&
+                desc->hasProperty(name->getValue());
+            updates.push_back(store);
+          } else if (auto *store = llvh::dyn_cast<DefineOwnPropertyInst>(user)) {
+            local &= llvh::isa<AllocObjectLiteralInst>(value) &&
+                store->getObject() == value && store->getStoredValue() != value &&
+                store->getParent() == value->getParent() && store->getIsEnumerable();
+            stores.insert(store);
+          } else {
+            // Returning, passing, capturing or otherwise exposing the record
+            // prevents proving that arbitrary JS cannot change its fields.
+            local = false;
+          }
+        }
+      }
+      if (!local || allocs.empty())
+        continue;
+      auto storedType = [&](Value *value) {
+        while (auto *instruction = llvh::dyn_cast<Instruction>(value)) {
+          auto *forward = asMovLike(instruction);
+          if (!forward)
+            break;
+          value = forward->getSingleOperand();
+        }
+        Value *object = nullptr;
+        int slot = -1;
+        if (auto *load = llvh::dyn_cast<PrLoadInst>(value)) {
+          object = load->getObject();
+          slot = load->getPropIndex();
+        } else if (auto *load = llvh::dyn_cast<LoadPropertyInst>(value)) {
+          object = load->getObject();
+          if (auto *name = llvh::dyn_cast<LiteralString>(load->getProperty()))
+            slot = desc->getPropertyIndex(name->getValue());
+        }
+        // The record invariant also covers ordinary reads on the general
+        // branch: copying a compatible field preserves that invariant.
+        auto *record = llvh::dyn_cast_or_null<Instruction>(object);
+        return record && aliases.count(record) && slot >= 0
+            ? desc->getPropertyType(slot) : value->getType();
+      };
+      for (auto *update : updates) {
+        Value *value;
+        size_t slot;
+        if (auto *store = llvh::dyn_cast<PrStoreInst>(update)) {
+          value = store->getStoredValue();
+          slot = store->getPropIndex();
+        } else {
+          auto *ordinaryStore = llvh::cast<StorePropertyInst>(update);
+          value = ordinaryStore->getStoredValue();
+          slot = desc->getPropertyIndex(
+              llvh::cast<LiteralString>(ordinaryStore->getProperty())->getValue());
+        }
+        auto type = storedType(value);
+        local &= type.isSubsetOf(desc->getPropertyType(slot));
+        for (auto *alias : aliases)
+          for (auto *user : alias->getUsers())
+            if (auto *load = llvh::dyn_cast<PrLoadInst>(user);
+                load && load->getPropIndex() == slot)
+              local &= type.isSubsetOf(load->getType());
+      }
+      if (!local)
+        continue;
+      for (auto *alloc : allocs) {
+        llvh::SmallVector<LiteralString *, 4> keys;
+        llvh::SmallVector<Value *, 4> values;
+        llvh::SmallPtrSet<LiteralString *, 4> written;
+        auto append = [&](Value *key, Value *value) {
+          auto *name = llvh::dyn_cast<LiteralString>(key);
+          if (!name || toArrayIndex(name->getValue().str()).hasValue() ||
+              llvh::is_contained(keys, name)) {
+            local = false;
+            return;
+          }
+          keys.push_back(name);
+          values.push_back(value);
+        };
+        for (unsigned n = 0; n < alloc->getKeyValuePairCount(); ++n)
+          append(alloc->getKey(n), alloc->getValue(n));
+        Instruction *lastInit = alloc;
+        llvh::SmallPtrSet<Instruction *, 8> initialStores;
+        for (auto it = std::next(alloc->getIterator()), end = alloc->getParent()->end();
+             it != end; ++it) {
+          if (!stores.count(&*it)) {
+            if (llvh::is_contained(alloc->getUsers(), &*it))
+              break;
+            continue;
+          }
+          if (auto *store = llvh::dyn_cast<PrStoreInst>(&*it);
+              store && store->getObject() == alloc) {
+            size_t n = store->getPropIndex();
+            if (n >= keys.size() || keys[n] != store->getPropName() ||
+                !written.insert(keys[n]).second)
+              local = false;
+            else
+              values[n] = store->getStoredValue();
+            lastInit = store;
+            initialStores.insert(store);
+          } else if (auto *store = llvh::dyn_cast<DefineOwnPropertyInst>(&*it);
+                     store && store->getObject() == alloc) {
+            append(store->getProperty(), store->getStoredValue());
+            lastInit = store;
+            initialStores.insert(store);
+          }
+        }
+        if (keys.size() != desc->size()) { local = false; break; }
+        for (size_t n = 0; n < keys.size(); ++n) {
+          auto attrs = desc->getPropertyAttrs(n);
+          local &= keys[n]->getValue() == desc->getPropertyName(n) &&
+              desc->getPropertyKind(n) == PropertyKind::Data &&
+              !desc->getPropertyTargetFunc(n) && attrs.writable &&
+              attrs.enumerable && attrs.configurable &&
+              values[n]->getType().isSubsetOf(desc->getPropertyType(n));
+        }
+        for (auto *alias : aliases)
+          for (auto *user : alias->getUsers())
+            if (auto *load = llvh::dyn_cast<PrLoadInst>(user))
+              local &= !load->getTargetFunc() &&
+                  values[load->getPropIndex()]->getType().isSubsetOf(load->getType());
+        for (auto *user : alloc->getUsers()) {
+          if (initialStores.count(user))
+            continue;
+          local &= !llvh::isa<DefineOwnPropertyInst>(user);
+          if (auto *phi = llvh::dyn_cast<PhiInst>(user)) {
+            for (unsigned n = 0; n < phi->getNumEntries(); ++n) {
+              auto edge = phi->getEntry(n);
+              if (edge.first == alloc)
+                local &= dominance.properlyDominates(lastInit, edge.second->getTerminator());
+            }
+          } else {
+            local &= dominance.properlyDominates(lastInit, user);
+          }
+        }
+        if (!local)
+          break;
+      }
+      if (!local)
+        continue;
+      for (auto *check : checks) {
+        check->replaceAllUsesWith(builder.getLiteralBool(true));
+        processed.insert(check);
+        destroyer.add(check);
+      }
+      for (auto *binding : bindings)
+        destroyer.add(binding);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool RecoverPrunedInlining::runOnModule(Module *M) {
+  PassManager analysis("HBC post-guard call analysis");
+  analysis.addFunctionAnalysis();
+  bool changed = analysis.run(M);
+
+  // Recover ordinary callees without copying another guarded CFG into the
+  // caller. Keep source inlining directives and restore temporary attributes
+  // before DCE can delete the now-unused functions.
+  llvh::SmallVector<Function *, 16> guarded;
+  for (auto &F : *M) {
+    if (F.getNoInline() || F.getAlwaysInline())
+      continue;
+    bool hasGuard = false;
+    for (auto &BB : F)
+      for (auto &I : BB) {
+        hasGuard |= llvh::isa<HasStaticShapeInst>(&I) ||
+            llvh::isa<HasClosureTargetInst>(&I);
+        if (auto *check = llvh::dyn_cast<TypeOfIsInst>(&I))
+          hasGuard |= check->getAnnotationId() >= 0;
+      }
+    if (hasGuard) {
+      F.setNoInline();
+      guarded.push_back(&F);
+    }
+  }
+  PassManager inlining("HBC post-guard local inlining");
+  inlining.addInlining();
+  changed |= inlining.run(M);
+  for (auto *F : guarded)
+    F->setNoInline(false);
+
+  PassManager cleanup("HBC post-guard cleanup");
+  cleanup.addDCE();
+  cleanup.addFrameLoadStoreOpts();
+  cleanup.addSimpleMem2Reg();
+  cleanup.addScopeElimination();
+  cleanup.addTypeInference();
+  cleanup.addInstSimplify();
+  cleanup.addSimplifyCFG();
+  cleanup.addDCE();
+  return cleanup.run(M) || changed;
+}
+
+bool SimplifyPhiCycles::runOnFunction(Function *F) {
+  llvh::DenseMap<PhiInst *, unsigned> index, low;
+  llvh::SmallVector<PhiInst *, 16> stack;
+  llvh::SmallPtrSet<PhiInst *, 32> onStack;
+  llvh::SmallVector<llvh::SmallVector<PhiInst *, 4>, 16> components;
+  auto visit = [&](auto &&self, PhiInst *phi) -> void {
+    index[phi] = low[phi] = index.size();
+    stack.push_back(phi);
+    onStack.insert(phi);
+    for (unsigned i = 0, e = phi->getNumEntries(); i != e; ++i) {
+      auto *input = llvh::dyn_cast<PhiInst>(phi->getEntry(i).first);
+      if (!input)
+        continue;
+      if (!index.count(input)) {
+        self(self, input);
+        low[phi] = std::min(low[phi], low[input]);
+      } else if (onStack.count(input)) {
+        low[phi] = std::min(low[phi], index[input]);
+      }
+    }
+    if (low[phi] != index[phi])
+      return;
+    components.emplace_back();
+    PhiInst *member;
+    do {
+      member = stack.pop_back_val();
+      onStack.erase(member);
+      components.back().push_back(member);
+    } while (member != phi);
+  };
+  for (auto &BB : *F)
+    for (auto &I : BB)
+      if (auto *phi = llvh::dyn_cast<PhiInst>(&I); phi && !index.count(phi))
+        visit(visit, phi);
+
+  DominanceInfo dominance(F);
+  IRBuilder::InstructionDestroyer destroyer;
+  bool changed = false;
+  // Tarjan produces dependency components first. Replacing one component can
+  // make the next component's previously distinct inputs identical as well.
+  for (auto &component : components) {
+    if (component.size() < 2)
+      continue;
+    llvh::SmallPtrSet<Value *, 16> members(component.begin(), component.end());
+    Value *incoming = nullptr;
+    bool unique = true;
+    for (auto *phi : component) {
+      for (unsigned i = 0, e = phi->getNumEntries(); i != e; ++i) {
+        auto *value = phi->getEntry(i).first;
+        if (members.count(value))
+          continue;
+        if (incoming && incoming != value)
+          unique = false;
+        incoming = value;
+      }
+    }
+    if (!unique || !incoming)
+      continue;
+    auto *definition = llvh::dyn_cast<Instruction>(incoming);
+    bool valid = true;
+    for (auto *phi : component)
+      valid &= incoming->getType().isSubsetOf(phi->getType()) &&
+          (!definition || dominance.properlyDominates(definition, phi));
+    if (!valid)
+      continue;
+    for (auto *phi : component) {
+      phi->replaceAllUsesWith(incoming);
+      destroyer.add(phi);
+    }
+    changed = true;
+  }
+  return changed;
+}
+
+bool PruneSpeculativeGuards::runOnFunction(Function *F) {
+  DominanceInfo dominance(F);
+  LoopAnalysis loops(F, dominance);
+  IRBuilder builder(F);
+  bool changed = false;
+  for (auto &BB : *F) {
+    for (auto &I : BB) {
+      if (!I.hasOneUser() ||
+          !llvh::isa<CondBranchInst>(*I.getUsers().begin()))
+        continue;
+      bool prune = false;
+      if (auto *check = llvh::dyn_cast<TypeOfIsInst>(&I)) {
+        if (check->getAnnotationId() < 0 ||
+            check->getTypes()->getData() != TypeOfIsTypes().withNumber(true))
+          continue;
+        llvh::SmallPtrSet<Instruction *, 4> numeric;
+        bool otherBenefit = false;
+        bool amortized = false;
+        walkReachableConsumers(check->getArgument(), [&](Instruction *user) {
+          if (llvh::isa<FBinaryMathInst>(user) ||
+              llvh::isa<FUnaryMathInst>(user) ||
+              llvh::isa<FCompareInst>(user) ||
+              isNumericBitwiseConsumer(user)) {
+            numeric.insert(user);
+            amortized |= loops.getLoopHeader(user->getParent()) &&
+                loops.getLoopHeader(check->getParent()) !=
+                    loops.getLoopHeader(user->getParent()) &&
+                dominance.properlyDominates(check, user);
+          } else if (llvh::isa<PrStoreInst>(user))
+            otherBenefit = true;
+        });
+        // A lone numeric operation already checks its operands inside its
+        // ordinary HBC opcode. Keep guards whose work can be amortized.
+        prune = !otherBenefit && !amortized && numeric.size() <= 1;
+      } else if (auto *check = llvh::dyn_cast<HasStaticShapeInst>(&I)) {
+        if (check->getAnnotationId() < 0 || check->isPinned())
+          continue;
+        bool slotBenefit = false;
+        walkReachableConsumers(check->getArgument(), [&](Instruction *user) {
+          // Initialization stores preceding this check cannot benefit from
+          // it. Counting them kept checks whose two arms only return a record.
+          slotBenefit |= llvh::isa<PrLoadInst>(user) ||
+              (llvh::isa<PrStoreInst>(user) &&
+               dominance.properlyDominates(check, user));
+        });
+        // Loading the prototype alone still needs a generic property lookup;
+        // GetById already handles that through its existing property cache.
+        prune = !slotBenefit;
+      }
+      if (prune) {
+        // Select the already-generated general path, never leave a trusted
+        // narrow or typed slot access executing without its guard.
+        I.replaceAllUsesWith(builder.getLiteralBool(false));
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+bool ReuseBitwiseUint32::runOnFunction(Function *F) {
+  bool changed = false;
+  IRBuilder builder(F);
+  auto constant = [](Value *value) {
+    if (auto *load = llvh::dyn_cast<LIRLoadConstInst>(value))
+      value = load->getSingleOperand();
+    return llvh::dyn_cast<LiteralNumber>(value);
+  };
+  for (auto &BB : *F) {
+    using Use = std::pair<BinaryOperatorInst *, unsigned>;
+    llvh::DenseMap<Value *, llvh::SmallVector<Use, 4>> uses;
+    llvh::SmallVector<Value *, 8> order;
+    for (auto &I : BB) {
+      auto *binary = llvh::dyn_cast<BinaryOperatorInst>(&I);
+      if (!binary || !binary->getLeftHandSide()->getType().isNumberType() ||
+          !binary->getRightHandSide()->getType().isNumberType())
+        continue;
+      unsigned index = BinaryOperatorInst::LeftHandSideIdx;
+      auto *amount = constant(binary->getRightHandSide());
+      if (I.getKind() == ValueKind::BinaryUnsignedRightShiftInstKind) {
+        if (!amount || !amount->isUInt8Representible() || amount->asUInt8() > 31)
+          continue;
+      } else if (I.getKind() == ValueKind::BinaryAndInstKind) {
+        if (!amount || !amount->isUInt8Representible()) {
+          amount = constant(binary->getLeftHandSide());
+          index = BinaryOperatorInst::RightHandSideIdx;
+        }
+        if (!amount || !amount->isUInt8Representible())
+          continue;
+      } else {
+        continue;
+      }
+      auto *value = binary->getOperand(index);
+      if (constant(value) || llvh::isa<AsUint32Inst>(value))
+        continue;
+      auto &list = uses[value];
+      if (list.empty())
+        order.push_back(value);
+      list.emplace_back(binary, index);
+    }
+    for (auto *value : order) {
+      auto &list = uses[value];
+      if (list.size() < 4)
+        continue;
+      builder.setInsertionPoint(list.front().first);
+      builder.setLocation(list.front().first->getLocation());
+      auto *converted = builder.createAsUint32Inst(value);
+      for (auto use : list)
+        use.first->setOperand(converted, use.second);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+bool SplitSpeculativeFailureEdges::runOnFunction(Function *F) {
+  llvh::SmallVector<std::pair<TerminatorInst *, unsigned>, 16> edges;
+  auto scalarFailureEdge = [](auto *check) -> int {
+    if (check->getAnnotationId() < 0)
+      return -1;
+    auto types = check->getTypes()->getData();
+    for (auto type : {TypeOfIsTypes().withNumber(true),
+                      TypeOfIsTypes().withBoolean(true),
+                      TypeOfIsTypes().withString(true),
+                      TypeOfIsTypes().withObject(true).withFunction(true)}) {
+      if (types == type)
+        return 1;
+      if (types == type.invert())
+        return 0;
+    }
+    return -1;
+  };
+  for (auto &BB : *F) {
+    auto *term = BB.getTerminator();
+    int failed = -1;
+    if (auto *check = llvh::dyn_cast<HBCCmpBrTypeOfIsInst>(term)) {
+      failed = scalarFailureEdge(check);
+    } else if (auto *branch = llvh::dyn_cast<CondBranchInst>(term)) {
+      if (auto *check = llvh::dyn_cast<TypeOfIsInst>(branch->getCondition())) {
+        failed = scalarFailureEdge(check);
+      } else {
+        auto *shape = llvh::dyn_cast<HasStaticShapeInst>(branch->getCondition());
+        auto *closure = llvh::dyn_cast<HasClosureTargetInst>(branch->getCondition());
+        if ((shape && shape->getAnnotationId() >= 0) ||
+            (closure && closure->getAnnotationId() >= 0))
+          failed = 1;
+      }
+    }
+    if (failed < 0)
+      continue;
+    auto *target = term->getSuccessor(failed);
+    if (target != term->getSuccessor(1 - failed) && pred_count(target) > 1 &&
+        llvh::isa<PhiInst>(&target->front()))
+      edges.emplace_back(term, failed);
+  }
+  IRBuilder builder(F);
+  for (auto [term, failed] : edges) {
+    auto *target = term->getSuccessor(failed);
+    auto *detour = builder.createBasicBlock(F);
+    builder.setInsertionBlock(detour);
+    builder.createBranchInst(target);
+    term->setSuccessor(failed, detour);
+    updateIncomingPhiValues(target, term->getParent(), detour);
+  }
+  return !edges.empty();
+}
+
+bool HoistSpeculativeLoopGuards::runOnFunction(Function *F) {
+  llvh::SmallVector<HasStaticShapeInst *, 8> checks;
+  for (auto &BB : *F)
+    for (auto &I : BB)
+      if (auto *check = llvh::dyn_cast<HasStaticShapeInst>(&I);
+          check && check->getAnnotationId() >= 0 && check->hasOneUser())
+        checks.push_back(check);
+  if (checks.empty())
+    return false;
+
+  DominanceInfo dominance(F);
+  LoopAnalysis loops(F, dominance);
+  llvh::SetVector<BasicBlock *> candidates;
+  for (auto *check : checks) {
+    auto *header = loops.getLoopHeader(check->getParent());
+    while (header) {
+      candidates.insert(header);
+      auto *preheader = loops.getLoopPreheader(header);
+      header = preheader ? loops.getLoopHeader(preheader) : nullptr;
+    }
+  }
+  llvh::SmallVector<BasicBlock *, 8> headers(candidates.begin(), candidates.end());
+  auto depth = [&](BasicBlock *BB) {
+    unsigned result = 0;
+    for (auto *node = dominance.getNode(BB); node; node = node->getIDom())
+      ++result;
+    return result;
+  };
+  std::stable_sort(headers.begin(), headers.end(), [&](auto *a, auto *b) {
+    return depth(a) < depth(b);
+  });
+
+  IRBuilder builder(F);
+  bool changed = false;
+  for (auto *header : headers) {
+    auto *preheader = loops.getLoopPreheader(header);
+    if (!preheader)
+      continue;
+    auto *entry = preheader->getTerminator();
+
+    // Check outer loops first. The natural-loop body includes nested loops;
+    // the successful-path walk below must inspect their writes as well.
+    llvh::SmallPtrSet<BasicBlock *, 16> body;
+    llvh::SmallVector<BasicBlock *, 16> work;
+    body.insert(header);
+    for (auto *pred : predecessors(header))
+      if (dominance.dominates(header, pred) && pred != header)
+        work.push_back(pred);
+    while (!work.empty()) {
+      auto *BB = work.pop_back_val();
+      if (!body.insert(BB).second)
+        continue;
+      for (auto *pred : predecessors(BB))
+        work.push_back(pred);
+    }
+    bool eligible = true;
+    bool nested = false;
+    for (auto *BB : body)
+      nested |= loops.getLoopHeader(BB) != header;
+    // A new outer-loop placement must not run repeatedly in a preceding loop.
+    // Keep the existing innermost policy for conditional preheaders.
+    if (nested && entry->getNumSuccessors() != 1)
+      continue;
+    for (auto *pred : predecessors(header))
+      eligible &= body.count(pred) || pred == preheader;
+    if (!eligible)
+      continue;
+
+    llvh::SmallVector<HasStaticShapeInst *, 8> group;
+    llvh::DenseMap<HasStaticShapeInst *, Value *> arguments;
+    llvh::SmallPtrSet<CondBranchInst *, 8> branches;
+    for (auto *check : checks) {
+      if (!body.count(check->getParent()) || !check->hasOneUser())
+        continue;
+      auto *branch = llvh::dyn_cast<CondBranchInst>(check->getUsers()[0]);
+      Value *argument = check->getArgument();
+      while (auto *inst = llvh::dyn_cast<Instruction>(argument)) {
+        auto *mov = asMovLike(inst);
+        if (!mov)
+          break;
+        argument = mov->getSingleOperand();
+      }
+      auto *object = llvh::dyn_cast<Instruction>(argument);
+      if (!branch || branch->getCondition() != check ||
+          (object && !dominance.properlyDominates(object, entry))) {
+        eligible = false;
+        break;
+      }
+      group.push_back(check);
+      arguments[check] = argument;
+      branches.insert(branch);
+    }
+    if (!eligible || group.empty())
+      continue;
+
+    // If every shape check succeeds, follow only their true edges. The
+    // resulting loop must preserve every class: no arbitrary JS or heap
+    // writes, except slot stores proven to satisfy their existing contracts.
+    llvh::SmallPtrSet<BasicBlock *, 16> seen;
+    work.push_back(header);
+    while (!work.empty() && eligible) {
+      auto *BB = work.pop_back_val();
+      if (!body.count(BB) || !seen.insert(BB).second)
+        continue;
+      for (auto &I : *BB) {
+        if (auto *store = llvh::dyn_cast<PrStoreInst>(&I)) {
+          eligible &= !store->getTargetFunc() &&
+              store->getStoredValue()->getType().isSubsetOf(
+                  store->getExpectedType());
+        } else {
+          auto effects = I.getSideEffect();
+          eligible &= !effects.getExecuteJS() && !effects.getWriteHeap();
+        }
+      }
+      auto *branch = llvh::dyn_cast<CondBranchInst>(BB->getTerminator());
+      if (branch && branches.count(branch))
+        work.push_back(branch->getTrueDest());
+      else
+        for (auto *succ : successors(BB))
+          work.push_back(succ);
+    }
+    if (!eligible)
+      continue;
+
+    // A false joint test keeps the original general path for the whole
+    // loop. A true joint test remains valid by the successful-path proof.
+    builder.setInsertionPoint(entry);
+    Value *joint = nullptr;
+    for (auto *check : group) {
+      auto *test = builder.createHasStaticShapeInst(
+          arguments[check], check->getShape());
+      test->setLocation(check->getLocation());
+      if (joint)
+        joint = builder.createBinaryOperatorInst(
+            joint, test, ValueKind::BinaryAndInstKind);
+      else
+        joint = test;
+    }
+    for (auto *check : group) {
+      auto *branch = llvh::cast<CondBranchInst>(check->getUsers()[0]);
+      bool alreadyTrue = false;
+      for (auto *other : branches) {
+        auto *success = other->getTrueDest();
+        // The unique incoming edge proves the earlier joint test succeeded.
+        alreadyTrue |= other != branch && pred_count(success) == 1 &&
+            dominance.dominates(success, branch->getParent());
+      }
+      if (alreadyTrue)
+        check->replaceAllUsesWith(builder.getLiteralBool(true));
+      else
+        check->replaceAllUsesWith(joint);
+    }
+    changed = true;
+  }
+  return changed;
+}
 
 bool LoadConstants::operandMustBeLiteral(Instruction *Inst, unsigned opIndex) {
   // LIRLoadConstInst is meant to load a constant
@@ -246,6 +1530,14 @@ bool LoadConstants::operandMustBeLiteral(Instruction *Inst, unsigned opIndex) {
   }
 
   if (llvh::isa<TypeOfIsInst>(Inst) && opIndex == TypeOfIsInst::TypesIdx) {
+    return true;
+  }
+  if (llvh::isa<TrySetStaticShapeInst>(Inst) &&
+      opIndex == TrySetStaticShapeInst::ShapeIdx) {
+    return true;
+  }
+  if (llvh::isa<HasStaticShapeInst>(Inst) &&
+      opIndex == HasStaticShapeInst::ShapeIdx) {
     return true;
   }
   if (llvh::isa<HBCCmpBrTypeOfIsInst>(Inst) &&

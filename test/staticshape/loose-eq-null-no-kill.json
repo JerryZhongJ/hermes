@@ -1,0 +1,48 @@
+{
+  "shape guards": [
+    {
+      "target range": {
+        "file": "loose-eq-null-no-kill.js",
+        "start": {
+          "line": 15,
+          "column": 11
+        },
+        "end": {
+          "line": 15,
+          "column": 12
+        }
+      },
+      "shape": "Point"
+    }
+  ],
+  "static shapes": {
+    "Point": {
+      "properties": [
+        {
+          "name": "x",
+          "type": "number"
+        },
+        {
+          "name": "y",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "loose-eq-null-no-kill.js",
+        "start": {
+          "line": 22,
+          "column": 11
+        },
+        "end": {
+          "line": 22,
+          "column": 23
+        }
+      },
+      "shape": "Point"
+    }
+  ]
+}

@@ -502,6 +502,17 @@ CallResult<HermesValue> addEntriesFromIterable(
       "loop must terminate with 'return' when iteration is complete");
 }
 
+/// A unary native Math implementation on a Number, without JS or allocation.
+/// None leaves the original builtin conversion and invocation in place.
+OptValue<HermesValue> tryFastMathNumberUnary(
+    Runtime &runtime, uint8_t builtinIndex, HermesValue argument);
+
+/// No-JS/no-allocation search attempts. None preserves the original call.
+OptValue<HermesValue> tryFastArrayNumberIncludes(
+    Runtime &runtime, HermesValue function, HermesValue receiver, HermesValue search);
+OptValue<HermesValue> tryFastTypedArrayNumberIndexOf(
+    Runtime &runtime, HermesValue function, HermesValue receiver, HermesValue search);
+
 } // namespace vm
 
 #ifdef HERMES_ENABLE_INTL

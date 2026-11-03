@@ -10,6 +10,7 @@
 /// ES5.1 15.4 Initialize the Array constructor.
 //===----------------------------------------------------------------------===//
 #include "JSLibInternal.h"
+#include <cmath>
 
 #include "hermes/ADT/SafeInt.h"
 #include "hermes/VM/HandleRootOwner-inline.h"
@@ -5136,6 +5137,31 @@ CallResult<HermesValue> arrayFrom(void *, Runtime &runtime) {
   }
   // 19. Return A.
   return lv.A.getHermesValue();
+}
+
+OptValue<HermesValue> tryFastArrayNumberIncludes(
+    Runtime &runtime, HermesValue function, HermesValue receiver, HermesValue search) {
+  auto *callee = dyn_vmcast<NativeFunction>(function);
+  auto *array = dyn_vmcast<JSArray>(receiver);
+  if (!callee || callee->getFunctionPtr() != arrayPrototypeIncludes ||
+      !array || !search.isNumber())
+    return llvh::None;
+  NoAllocScope noAllocs{runtime};
+  const double needle = search.getNumber();
+  const bool needleNaN = std::isnan(needle);
+  const uint32_t length = JSArray::getLength(array, runtime);
+  for (uint32_t i = 0; i < length; ++i) {
+    auto element = array->at(runtime, i);
+    // Accessors and holes must execute the original prototype-aware lookup.
+    if (element.isEmpty())
+      return llvh::None;
+    auto value = element.unboxToHV(runtime);
+    if (value.isNumber() &&
+        (value.getNumber() == needle ||
+         (needleNaN && std::isnan(value.getNumber()))))
+      return HermesValue::encodeBoolValue(true);
+  }
+  return HermesValue::encodeBoolValue(false);
 }
 
 } // namespace vm

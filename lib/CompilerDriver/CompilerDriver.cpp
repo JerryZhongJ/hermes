@@ -16,6 +16,7 @@
 #include "hermes/AST2JS/AST2JS.h"
 #include "hermes/BCGen/HBC/BytecodeDisassembler.h"
 #include "hermes/BCGen/HBC/HBC.h"
+#include "hermes/BCGen/HBC/Passes.h"
 #include "hermes/BCGen/RegAlloc.h"
 #include "hermes/BCGen/SH/SH.h"
 #include "hermes/IR/Analysis.h"
@@ -1139,6 +1140,10 @@ std::shared_ptr<Context> createContext(
   optimizationOpts.inlineMaxSize = cl::InlineMaxSize;
 
   optimizationOpts.reusePropCache = cl::ReusePropCache;
+  optimizationOpts.numericBitwiseOps =
+      cl::BytecodeFormat == cl::BytecodeFormatKind::HBC;
+  optimizationOpts.nativeBuiltinFusions =
+      cl::BytecodeFormat == cl::BytecodeFormatKind::SH;
 
   // Auto enable static builtins in typed mode.
   if (cl::Typed && cl::StaticBuiltins != cl::StaticBuiltinSetting::ForceOff)
@@ -2065,6 +2070,11 @@ CompileResult processSourceFiles(
   if (!cl::CustomOptimize.empty()) {
     std::vector<std::string> opts(
         cl::CustomOptimize.begin(), cl::CustomOptimize.end());
+    // Match normal HBC hint selection for optimizing custom pipelines.
+    // A standalone insertguard remains available for raw IR inspection.
+    if (cl::BytecodeFormat == cl::BytecodeFormatKind::HBC &&
+        opts.size() > 1 && opts.front() == "insertguard")
+      hbc::selectSpeculativeGuards(M.get());
     if (!runCustomOptimizationPasses(*M, opts)) {
       llvh::errs() << "Invalid custom optimizations selected.\n\n"
                    << PassManager::getCustomPassText();
@@ -2079,9 +2089,13 @@ CompileResult processSourceFiles(
         runDebugOptimizationPasses(*M);
         break;
       case cl::OptLevel::OMax:
+        if (cl::BytecodeFormat == cl::BytecodeFormatKind::HBC)
+          hbc::selectSpeculativeGuards(M.get());
         runFullOptimizationPasses(*M);
         break;
       case cl::OptLevel::OFixedPoint:
+        if (cl::BytecodeFormat == cl::BytecodeFormatKind::HBC)
+          hbc::selectSpeculativeGuards(M.get());
         runOptimizationPassesToFixedPoint(*M);
         break;
     }

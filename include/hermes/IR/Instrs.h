@@ -3356,7 +3356,7 @@ class HasClosureTargetInst : public Instruction {
   }
 
   SideEffect getSideEffectImpl() const {
-    return SideEffect{}.setReadHeap().setIdempotent();
+    return SideEffect{}.setIdempotent();
   }
   static llvh::Optional<Type> getInherentTypeImpl() {
     return Type::createBoolean();
@@ -4634,6 +4634,7 @@ unsigned BaseSwitchImmInst::getFirstCaseIdx() const {
 class HBCCmpBrTypeOfIsInst : public TerminatorInst {
   HBCCmpBrTypeOfIsInst(const HBCCmpBrTypeOfIsInst &) = delete;
   void operator=(const HBCCmpBrTypeOfIsInst &) = delete;
+  int annotationId_ = -1;
 
  public:
   enum { ArgumentIdx, TypesIdx, TrueBlockIdx, FalseBlockIdx };
@@ -4658,6 +4659,13 @@ class HBCCmpBrTypeOfIsInst : public TerminatorInst {
     return llvh::cast<LiteralTypeOfIsTypes>(getOperand(TypesIdx));
   }
 
+  int getAnnotationId() const {
+    return annotationId_;
+  }
+  void setAnnotationId(int id) {
+    annotationId_ = id;
+  }
+
   BasicBlock *getTrueDest() const {
     return cast<BasicBlock>(getOperand(TrueBlockIdx));
   }
@@ -4667,7 +4675,7 @@ class HBCCmpBrTypeOfIsInst : public TerminatorInst {
   explicit HBCCmpBrTypeOfIsInst(
       const HBCCmpBrTypeOfIsInst *src,
       llvh::ArrayRef<Value *> operands)
-      : TerminatorInst(src, operands) {}
+      : TerminatorInst(src, operands), annotationId_(src->annotationId_) {}
 
   static bool hasOutput() {
     return false;

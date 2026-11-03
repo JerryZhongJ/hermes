@@ -18,7 +18,12 @@
 #include <hermes/Public/HermesExport.h>
 #include <hermes/Public/RuntimeConfig.h>
 #include <hermes/Public/SamplingProfiler.h>
+#if __has_include(<jsi/hermes-interfaces.h>)
 #include <jsi/hermes-interfaces.h>
+#else
+// React Native's copy of JSI uses this name for the same interfaces.
+#include <jsi/hermes.h>
+#endif
 #include <jsi/jsi.h>
 #include <unordered_map>
 

@@ -99,6 +99,8 @@ class DoLower {
   }
 
   Value *lowerStringConcat(StringConcatInst *SCI) {
+    if (SCI->getNumOperands() == 3)
+      return SCI;
     destroyer_.add(SCI);
     builder_.setInsertionPoint(SCI);
     if (SCI->getNumOperands() == 1) {
@@ -110,18 +112,11 @@ class DoLower {
       return builder_.createHBCStringConcatInst(
           SCI->getOperand(0), SCI->getOperand(1));
     }
-    auto *firstString = SCI->getOperand(0);
-    CallInst::ArgumentList restOfStrings;
-    for (size_t i = 1, e = SCI->getNumOperands(); i < e; ++i) {
-      restOfStrings.push_back(SCI->getOperand(i));
-    }
-    auto *concatRes = builder_.createCallInst(
-        builder_.createLoadPropertyInst(
-            builder_.createTryLoadGlobalPropertyInst("HermesInternal"),
-            "concat"),
-        builder_.getLiteralUndefined(),
-        firstString,
-        restOfStrings);
+    CallInst::ArgumentList strings;
+    for (size_t i = 0, e = SCI->getNumOperands(); i < e; ++i)
+      strings.push_back(SCI->getOperand(i));
+    auto *concatRes = builder_.createCallBuiltinInst(
+        BuiltinMethod::HermesBuiltin_stringConcat, strings);
     concatRes->setType(Type::createString());
     return concatRes;
   }

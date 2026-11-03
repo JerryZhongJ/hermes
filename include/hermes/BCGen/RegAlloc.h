@@ -359,6 +359,9 @@ class RegisterAllocator {
   /// Holds the live interval of each instruction.
   llvh::SmallVector<Interval, 32> instructionInterval_;
 
+  /// Broadest GC class of all values represented by a merged interval root.
+  llvh::DenseMap<Instruction *, RegClass> coalescedRegClass_;
+
   /// How many registers are numbers.
   /// Allocated regs [0, numberRegCount_).
   /// Populated after reorderRegsByType.
@@ -508,6 +511,9 @@ class RegisterAllocator {
  private:
   /// \return the RegClass in which \p inst should be allocated.
   RegClass getRegClass(Instruction *inst);
+
+  /// Preserve the broadest class when src adopts the register of dest.
+  void mergeIntervalClass(Instruction *src, Instruction *dest);
 };
 
 } // namespace hermes

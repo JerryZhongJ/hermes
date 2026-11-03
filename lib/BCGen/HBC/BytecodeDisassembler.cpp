@@ -1330,8 +1330,8 @@ class ObjdumpDisassembleVisitor : public BytecodeVisitor {
 
     // Synthesize the function body.
     std::vector<uint8_t> bytecode;
-    for (uint8_t op = 0; op < (uint8_t)inst::OpCode::_last; ++op) {
-      bytecode.push_back(op);
+    for (uint16_t op = 0; op < inst::kNumOpcodes; ++op) {
+      bytecode.push_back(static_cast<uint8_t>(op));
       auto instLength =
           inst::getInstMetaData(static_cast<inst::OpCode>(op)).size;
       bytecode.resize(bytecode.size() + instLength - 1);

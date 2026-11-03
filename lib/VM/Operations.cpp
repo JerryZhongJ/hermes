@@ -1234,6 +1234,9 @@ abstractEqualityTest_RJS(Runtime &runtime, Handle<> xHandle, Handle<> yHandle) {
   }
 }
 
+#ifdef HERMES_HBC_RUNTIME_TUNING
+__attribute__((aligned(128)))
+#endif
 bool strictEqualityTest(HermesValue x, HermesValue y) {
   // Numbers are special because they can have different tags and they don't
   // obey bit-exact equality (because of NaN).

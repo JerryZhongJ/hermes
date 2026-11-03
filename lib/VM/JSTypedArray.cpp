@@ -478,6 +478,9 @@ struct _getOwnRetEncoder<uint64_t> {
 };
 
 template <typename T, CellKind C>
+#ifdef HERMES_HBC_RUNTIME_TUNING
+__attribute__((aligned(128)))
+#endif
 HermesValue JSTypedArray<T, C>::_getOwnIndexedImpl(
     PseudoHandle<JSObject> selfObj,
     Runtime &runtime,

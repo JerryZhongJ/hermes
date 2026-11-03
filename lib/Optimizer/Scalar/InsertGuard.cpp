@@ -185,7 +185,11 @@ class GuardInserter {
 
         if (auto *HCT = llvh::dyn_cast<HasClosureTargetInst>(&I)) {
           int annotId = HCT->getAnnotationId();
-          if (annotId < 0)
+          // A backend may already have materialized a local guarded call.
+          // Keep its existing condition and generic-call edge intact.
+          if (annotId < 0 ||
+              (HCT->hasOneUser() &&
+               llvh::isa<CondBranchInst>(*HCT->getUsers().begin())))
             continue;
           LLVM_DEBUG(
               dbgs() << "  Closure target guard check inst=" << HCT << " [ann#"

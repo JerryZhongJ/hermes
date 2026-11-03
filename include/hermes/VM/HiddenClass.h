@@ -479,6 +479,20 @@ class HiddenClass final : public GCCell {
       Runtime &runtime,
       SlotIndex slot);
 
+  /// Read a cached typed slot's constraint without allocating a property map.
+  /// The caller has already established the class and slot of an own property.
+  OptValue<PropertyTypeCode> tryGetTypedPropertyTypeBySlot(
+      PointerBase &base,
+      SlotIndex slot) const {
+    assert(isTyped() && slot < numProperties_);
+    if (!propertyMap_)
+      return llvh::None;
+    auto *pair = DictPropertyMap::getDescriptorPairAtIndex(
+        propertyMap_.getNonNull(base), slot);
+    assert(pair->second.slot == slot);
+    return pair->second.flags.getPropertyType();
+  }
+
   /// An optimistic fast path for \c findProperty(). If there is an allocated
   /// property map, this will return an OptValue containing either true or
   /// false. If there was no allocated property map, this returns llvh::None. If

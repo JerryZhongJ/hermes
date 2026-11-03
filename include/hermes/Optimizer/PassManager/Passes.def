@@ -76,6 +76,9 @@ PASS(
     LowerBuiltinCallsOptimized,
     "lowerbuiltincallsoptimized",
     "Lower builtin calls (with optimizations)")
+PASS(StringSliceOnlyComparisons, "stringsliceonlycomparisons", "Fuse slice comparisons without object tag fusion")
+PASS(ReadonlyKeyedMark, "readonlykeyedmark", "Fuse guarded readonly keyed query and mark")
+PASS(StringSliceComparisons, "stringslicecomparisons", "Fuse literal comparisons of a string slice")
 PASS(CacheNewObject, "cachenewobject", "Insert CacheNewObject instructions")
 
 #undef PASS

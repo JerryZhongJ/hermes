@@ -79,6 +79,10 @@ void JSObjectBuildMeta(const GCCell *cell, Metadata::Builder &mb) {
 }
 
 bool closureSlotValueMatches(HermesValue current, HermesValue newValue) {
+  if (auto *currentJS = dyn_vmcast_or_null<JSFunction>(current)) {
+    auto *newJS = dyn_vmcast_or_null<JSFunction>(newValue);
+    return newJS && currentJS->getCodeBlock() == newJS->getCodeBlock();
+  }
   // Closure invariant: the slot must keep the same function. Both values must
   // be NativeJSFunctions sharing the same functionPtr. (The "is F" identity was
   // established at TrySet; here we only preserve "unchanged".)

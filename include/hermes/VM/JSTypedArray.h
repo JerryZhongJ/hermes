@@ -454,7 +454,7 @@ class JSTypedArray final : public JSTypedArrayBase {
 
  protected:
   /// Retrieve an indexed property.
-  static HermesValue _getOwnIndexedImpl(
+  static __attribute__((aligned(128))) HermesValue _getOwnIndexedImpl(
       PseudoHandle<JSObject> self,
       Runtime &runtime,
       uint32_t index);

@@ -1,0 +1,160 @@
+{
+  "static shapes": {
+    "Pair": {
+      "properties": [
+        {
+          "name": "x",
+          "type": "number"
+        },
+        {
+          "name": "y",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 8,
+          "column": 14
+        },
+        "end": {
+          "line": 8,
+          "column": 26
+        }
+      },
+      "shape": "Pair"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 2,
+          "column": 26
+        },
+        "end": {
+          "line": 2,
+          "column": 27
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 4,
+          "column": 31
+        },
+        "end": {
+          "line": 4,
+          "column": 32
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 6,
+          "column": 30
+        },
+        "end": {
+          "line": 6,
+          "column": 31
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 6,
+          "column": 46
+        },
+        "end": {
+          "line": 6,
+          "column": 47
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 6,
+          "column": 52
+        },
+        "end": {
+          "line": 6,
+          "column": 53
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 7,
+          "column": 51
+        },
+        "end": {
+          "line": 7,
+          "column": 52
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 29,
+          "column": 3
+        },
+        "end": {
+          "line": 29,
+          "column": 4
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 30,
+          "column": 31
+        },
+        "end": {
+          "line": 30,
+          "column": 32
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-single-write.js",
+        "start": {
+          "line": 34,
+          "column": 30
+        },
+        "end": {
+          "line": 34,
+          "column": 34
+        }
+      },
+      "shape": "Pair"
+    }
+  ]
+}

@@ -16,7 +16,7 @@ namespace hermes {
 namespace inst {
 
 llvh::StringRef getOpCodeString(OpCode opCode) {
-  assert(opCode < OpCode::_last && "invalid OpCode");
+  assert(static_cast<uint16_t>(opCode) < kNumOpcodes && "invalid OpCode");
 
   static const char *opCodeStrings[] = {
 #define DEFINE_OPCODE(name) #name,

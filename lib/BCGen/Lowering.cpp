@@ -493,6 +493,7 @@ bool LowerCondBranch::runOnFunction(Function *F) {
           typeOfIs->getTypes(),
           cbInst->getTrueDest(),
           cbInst->getFalseDest());
+      cmpBranch->setAnnotationId(typeOfIs->getAnnotationId());
 
       cbInst->replaceAllUsesWith(cmpBranch);
       destroyer.add(cbInst);

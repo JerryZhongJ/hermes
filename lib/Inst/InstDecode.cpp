@@ -60,7 +60,7 @@ static const struct {
 };
 
 InstMetaData getInstMetaData(OpCode opCode) {
-  assert(opCode < OpCode::_last && "invalid OpCode");
+  assert(static_cast<uint16_t>(opCode) < kNumOpcodes && "invalid OpCode");
 
   const auto *pm = meta + (int)opCode;
   InstMetaData res;
@@ -75,7 +75,7 @@ InstMetaData getInstMetaData(OpCode opCode) {
 }
 
 uint8_t getInstSize(OpCode opCode) {
-  assert(opCode < OpCode::_last && "invalid OpCode");
+  assert(static_cast<uint16_t>(opCode) < kNumOpcodes && "invalid OpCode");
   return meta[(unsigned)opCode].size;
 }
 

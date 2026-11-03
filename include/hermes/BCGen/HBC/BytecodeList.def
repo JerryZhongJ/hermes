@@ -210,6 +210,9 @@ DEFINE_OPCODE_3(AddN, Reg8, Reg8, Reg8)
 /// Arg1 = Arg2 + Arg3 (String concat, skips string check)
 DEFINE_OPCODE_3(AddS, Reg8, Reg8, Reg8)
 
+/// Concatenate three proven strings without a call frame.
+DEFINE_OPCODE_4(AddS3, Reg8, Reg8, Reg8, Reg8)
+
 /// Arg1 = Arg2 * Arg3 (JS multiplication)
 DEFINE_OPCODE_3(Mul, Reg8, Reg8, Reg8)
 
@@ -243,6 +246,15 @@ DEFINE_OPCODE_3(URshift, Reg8, Reg8, Reg8)
 /// Arg1 = Arg2 & Arg3 (JS bitwise AND)
 DEFINE_OPCODE_3(BitAnd, Reg8, Reg8, Reg8)
 
+/// Bitwise/shift operations whose operands are proven numbers by IR types.
+/// Numeric conversion still implements ToInt32 for NaN, infinity and overflow.
+DEFINE_OPCODE_3(BitAndN, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_3(BitOrN, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_3(BitXorN, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_3(LShiftN, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_3(RShiftN, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_3(URshiftN, Reg8, Reg8, Reg8)
+
 /// Arg1 = Arg2 ^ Arg3 (JS bitwise XOR)
 DEFINE_OPCODE_3(BitXor, Reg8, Reg8, Reg8)
 
@@ -273,6 +285,16 @@ DEFINE_OPCODE_4(PrivateIsIn, Reg8, Reg8, Reg8, Reg8)
 
 /// Arg1 = typeof Arg2 is in Arg3 (TypeOfIsTypes, see Typeof.h)
 DEFINE_OPCODE_3(TypeOfIs, Reg8, Reg8, UInt16)
+
+/// Speculative shape descriptions use an ASCII record in the string table.
+DEFINE_OPCODE_2(TrySetStaticShape, Reg8, UInt32)
+DEFINE_OPCODE_3(HasStaticShape, Reg8, Reg8, UInt32)
+/// Arg3 identifies the target function in the current runtime module.
+DEFINE_OPCODE_3(HasClosureTarget, Reg8, Reg8, UInt32)
+/// Exact closure target check, matching path falls through.
+DEFINE_OPCODE_3(JmpNotHasClosureTarget, Addr32, Reg8, UInt32)
+/// Preserve typed-property constraints before writing a named slot.
+DEFINE_OPCODE_3(PutOwnBySlotIdxChecked, Reg8, Reg8, UInt32)
 
 /// Get an environment (scope) from N levels up relative to the current
 /// function's enclosing environment. 0 retrieves the environment from the
@@ -314,9 +336,10 @@ DEFINE_OPCODE_1(GetGlobalObject, Reg8)
 /// Arg1 = NewTarget
 DEFINE_OPCODE_1(GetNewTarget, Reg8)
 
-/// Get the parent of a given object. The parent will either be an object or null.
+/// Get an object's parent without invoking traps. Return undefined for a
+/// non-object or Proxy; otherwise the result is an object or null.
 /// Arg1 = destination register to write the parent.
-/// Arg2 = the object.
+/// Arg2 = the value to inspect.
 DEFINE_OPCODE_2(LoadParentNoTraps, Reg8, Reg8)
 
 /// Create a new environment, using the current function's enclosing environment
@@ -603,6 +626,12 @@ DEFINE_RET_TARGET(CallWithNewTargetLong)
 DEFINE_OPCODE_3(CallRequire, Reg8, Reg8, UInt32)
 DEFINE_RET_TARGET(CallRequire)
 
+/// Arg1 = Arg2.call(Arg3, Arg4), with guarded primitive-Number search.
+/// Arg5 is NativeSearchKind. Failed fast checks perform the original call.
+DEFINE_OPCODE_5(CallSearchN, Reg8, Reg8, Reg8, Reg8, UInt8)
+DEFINE_RET_TARGET(CallSearchN)
+ASSERT_EQUAL_LAYOUT4(Call2, CallSearchN)
+
 // Enforce the order.
 ASSERT_MONOTONE_INCREASING(
     Call,
@@ -613,7 +642,8 @@ ASSERT_MONOTONE_INCREASING(
     Call3,
     Call4,
     CallWithNewTargetLong,
-    CallRequire)
+    CallRequire,
+    CallSearchN)
 
 /// Call a builtin function.
 /// Note this is NOT marked as a Ret target, because the callee is native
@@ -998,10 +1028,81 @@ DEFINE_OPCODE_3(JmpBuiltinIsNot, Addr8, UInt8, Reg8)
 DEFINE_OPCODE_3(JmpBuiltinIsNotLong, Addr32, UInt8, Reg8)
 DEFINE_JUMP_LONG_VARIANT(JmpBuiltinIsNot, JmpBuiltinIsNotLong)
 
+/// Test the exact static shape of Arg2 and branch to Arg1 on match/mismatch.
+/// Arg3 is the shape description string ID. No boolean result is materialized.
+DEFINE_OPCODE_3(JmpHasStaticShapeLong, Addr32, Reg8, UInt32)
+DEFINE_OPCODE_3(JmpNotHasStaticShapeLong, Addr32, Reg8, UInt32)
+
+/// Check both inputs, compute a numeric result on success, otherwise jump.
+/// The failure edge writes no registers. Copy variants also materialize the
+/// two narrowed input registers before writing the arithmetic result.
+DEFINE_OPCODE_4(AddNOrJumpLong, Addr32, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_4(SubNOrJumpLong, Addr32, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_4(MulNOrJumpLong, Addr32, Reg8, Reg8, Reg8)
+// Preserve division-guard semantics in the long encoding.
+DEFINE_OPCODE_4(DivNOrJumpLong, Addr32, Reg8, Reg8, Reg8)
+DEFINE_OPCODE_6(AddNCopyOrJumpLong, Addr32, Reg8, Reg8, Reg8, Reg8, Reg8)
+// Copying Sub guards retain their original guard/Mov/arithmetic IR.
+/// Read Arg2[Arg3] once. Fast numeric result goes directly to Arg4.
+/// Arg1 is the original read's rooted slot for conversion fallback.
+/// Arg5 is the other input. Arg6: 0/1 Add read-left/right, 2/3 Mul
+/// read-left/right, 4 ToNumber. Bit 0x80 selects a guarded Float64 read.
+/// Failed class checks still try generic fast reads; conversions stay unchanged.
+DEFINE_OPCODE_6(GetByValNumOp, Reg8, Reg8, Reg8, Reg8, Reg8, UInt8)
+ASSERT_EQUAL_LAYOUT3(GetByVal, GetByValNumOp)
+DEFINE_OPCODE_6(MulNCopyOrJumpLong, Addr32, Reg8, Reg8, Reg8, Reg8, Reg8)
+// Keep the long form; reuse the short form's opcode for checked-read copying.
+DEFINE_OPCODE_6(DivNCopyOrJumpLong, Addr32, Reg8, Reg8, Reg8, Reg8, Reg8)
+
+/// Check Arg3's exact shape (Arg4), load slot Arg5 to Arg2 on success,
+/// otherwise jump to Arg1 without writing either destination.
+/// Arg5 packs the slot in its low byte and an optional object-copy register
+/// in its high byte. Arg6 is a dedicated read-cache entry for this shape.
+DEFINE_OPCODE_6(GetOwnBySlotIdxOrJump, Addr8, Reg8, Reg8, UInt32, UInt16, UInt8)
+DEFINE_OPCODE_6(GetOwnBySlotIdxOrJumpLong, Addr32, Reg8, Reg8, UInt32, UInt16, UInt8)
+DEFINE_JUMP_LONG_VARIANT(GetOwnBySlotIdxOrJump, GetOwnBySlotIdxOrJumpLong)
+
+// Copying slot guards retain their unfused guard/Mov/load IR sequence.
+DEFINE_OPCODE_3(GetFloat64ByVal, Reg8, Reg8, Reg8)
+ASSERT_EQUAL_LAYOUT3(GetByVal, GetFloat64ByVal)
+
+/// Read Arg4[Arg5] once into Arg3. If the value is a Number, also copy it
+/// to Arg2. Jump to Arg1 iff Number-ness equals the Boolean Arg6.
+/// The raw result is available on both edges; failure never repeats the read.
+DEFINE_OPCODE_6(GetByValNOrJump, Addr32, Reg8, Reg8, Reg8, Reg8, UInt8)
+
+/// Read Arg4[Arg5] once into Arg3, then copy Arg6 into the consumed key
+/// register Arg5. A thrown read performs no copy. On Number, also write Arg2
+/// and continue; otherwise jump to Arg1 with the raw result still available.
+DEFINE_OPCODE_6(GetByValNKeyCopyOrJump, Addr32, Reg8, Reg8, Reg8, Reg8, Reg8)
+
+/// Unsigned right shift of a proven Number Arg2 by immediate Arg3 (mod32).
+/// Preserve Number-to-integer handling, including fractions/NaN/infinity.
+DEFINE_OPCODE_3(URshiftNImm, Reg8, Reg8, UInt8)
+/// Number bitwise AND with an immediate unsigned-byte mask.
+DEFINE_OPCODE_3(BitAndNImm, Reg8, Reg8, UInt8)
+/// Inputs must originate from AsUint32, not just have Number IR type.
+DEFINE_OPCODE_3(URshiftU32Imm, Reg8, Reg8, UInt8)
+DEFINE_OPCODE_3(BitAndU32Imm, Reg8, Reg8, UInt8)
+/// Convert proven Number Arg3 to uint32 Arg1 and AND it with Arg4 into Arg2.
+DEFINE_OPCODE_4(ToU32AndImm, Reg8, Reg8, Reg8, UInt8)
+
+/// Ordinary named property read with a compiler-proven Object receiver.
+/// Cache, prototype lookup, getters and exceptions match GetByIdLong.
+DEFINE_OPCODE_4(GetByIdObject, Reg8, Reg8, UInt8, UInt32)
+OPERAND_STRING_ID(GetByIdObject, 4)
+
+/// Increment proven Number Arg3 into Arg2, then compare its value to Arg4.
+/// Branch to Arg1 iff the comparison differs from the Boolean Arg5.
+DEFINE_OPCODE_5(IncJLessN, Addr8, Reg8, Reg8, Reg8, UInt8)
+DEFINE_OPCODE_5(IncJLessNLong, Addr32, Reg8, Reg8, Reg8, UInt8)
+DEFINE_JUMP_LONG_VARIANT(IncJLessN, IncJLessNLong)
+
 // Implementations can rely on the following pairs of instructions having the
 // same number and type of operands.
 ASSERT_EQUAL_LAYOUT3(Call, Construct)
 ASSERT_EQUAL_LAYOUT4(GetById, TryGetById)
+ASSERT_EQUAL_LAYOUT3(GetById, GetByIdObject)
 ASSERT_EQUAL_LAYOUT4(PutByIdLoose, PutByIdStrict)
 ASSERT_EQUAL_LAYOUT4(PutByIdLoose, TryPutByIdLoose)
 ASSERT_EQUAL_LAYOUT4(PutByIdLoose, TryPutByIdStrict)

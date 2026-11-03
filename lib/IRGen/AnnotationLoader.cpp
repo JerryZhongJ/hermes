@@ -724,7 +724,84 @@ bool Annotations::loadFromFile(
         nextAnnotationId_,
         annotationDescriptors_);
 
+  // Native search hints only choose guarded HBC calls; they add no IR proof.
+  if (auto *hints = root->getArray("native search hints")) {
+    for (const auto &value : *hints) {
+      auto *entry = value.getAsObject();
+      if (!entry)
+        continue;
+      auto *location = entry->getObject("target range");
+      auto kind = entry->getString("kind");
+      if (!location || !kind)
+        continue;
+      auto range = resolveLocation(location, sm);
+      if (!range)
+        continue;
+      if (*kind == "array-includes-number")
+        nativeSearchHints_.push_back({*range, NativeSearchKind::ArrayIncludesNumber});
+      else if (*kind == "typed-indexof-number")
+        nativeSearchHints_.push_back({*range, NativeSearchKind::TypedArrayIndexOfNumber});
+    }
+  }
+  if (auto *hints = root->getArray("native numeric read hints")) {
+    for (const auto &value : *hints) {
+      auto *entry = value.getAsObject();
+      auto *location = entry ? entry->getObject("target range") : nullptr;
+      if (!location)
+        continue;
+      if (auto range = resolveLocation(location, sm))
+        nativeNumericReadHints_.push_back(*range);
+    }
+  }
+  if (auto *hints = root->getArray("native Float64 read hints")) {
+    for (const auto &value : *hints) {
+      auto *entry = value.getAsObject();
+      auto *location = entry ? entry->getObject("target range") : nullptr;
+      if (!location)
+        continue;
+      if (auto range = resolveLocation(location, sm))
+        nativeFloat64ReadHints_.push_back(*range);
+    }
+  }
   return true;
+}
+
+bool Annotations::hasNativeFloat64ReadHint(llvh::SMLoc loc) const {
+  auto position = reinterpret_cast<uintptr_t>(loc.getPointer());
+  for (const auto &range : nativeFloat64ReadHints_) {
+    auto start = reinterpret_cast<uintptr_t>(range.Start.getPointer());
+    auto end = reinterpret_cast<uintptr_t>(range.End.getPointer());
+    if (start <= position && position < end)
+      return true;
+  }
+  return false;
+}
+
+bool Annotations::hasNativeNumericReadHint(llvh::SMLoc loc) const {
+  auto position = reinterpret_cast<uintptr_t>(loc.getPointer());
+  for (const auto &range : nativeNumericReadHints_) {
+    auto start = reinterpret_cast<uintptr_t>(range.Start.getPointer());
+    auto end = reinterpret_cast<uintptr_t>(range.End.getPointer());
+    if (start <= position && position < end)
+      return true;
+  }
+  return false;
+}
+
+llvh::Optional<NativeSearchKind> Annotations::getNativeSearchHint(
+    llvh::SMLoc loc) const {
+  auto position = reinterpret_cast<uintptr_t>(loc.getPointer());
+  uintptr_t bestSize = ~uintptr_t(0);
+  llvh::Optional<NativeSearchKind> result;
+  for (const auto &hint : nativeSearchHints_) {
+    auto start = reinterpret_cast<uintptr_t>(hint.range.Start.getPointer());
+    auto end = reinterpret_cast<uintptr_t>(hint.range.End.getPointer());
+    if (start <= position && position < end && end - start < bestSize) {
+      bestSize = end - start;
+      result = hint.kind;
+    }
+  }
+  return result;
 }
 
 llvh::Optional<TypeGuardEntry> Annotations::getTypeGuard(

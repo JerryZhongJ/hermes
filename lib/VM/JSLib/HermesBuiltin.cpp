@@ -10,6 +10,9 @@
 #include "hermes/FrontEndDefs/Builtins.h"
 #include "hermes/Support/Base64vlq.h"
 #include "hermes/VM/Callable.h"
+#include "hermes/VM/Interpreter.h"
+#include "hermes/VM/JSDate.h"
+#include "hermes/VM/JSError.h"
 #include "hermes/VM/JSArray.h"
 #include "hermes/VM/JSArrayBuffer.h"
 #include "hermes/VM/JSLib.h"
@@ -17,6 +20,7 @@
 #include "hermes/VM/Operations.h"
 #include "hermes/VM/PrimitiveBox.h"
 #include "hermes/VM/StackFrame-inline.h"
+#include "hermes/VM/StringBuilder.h"
 #include "hermes/VM/StringView.h"
 
 #include <random>
@@ -923,6 +927,268 @@ CallResult<HermesValue> hermesBuiltinInitRegexNamedGroups(
   return HermesValue::encodeUndefinedValue();
 }
 
+/// Concatenate compiler-proven strings, with every string an explicit arg.
+/// NativeArgs keeps the inputs rooted while the final string is allocated.
+CallResult<HermesValue> hermesBuiltinStringConcat(void *, Runtime &runtime) {
+  NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
+  GCScope gcScope(runtime);
+  SafeUInt32 size(0);
+  bool allASCII = true;
+  for (uint32_t i = 0, e = args.getArgCount(); i < e; ++i) {
+    auto *string = args.getArg(i).getString();
+    size.add(string->getStringLength());
+    if (LLVM_UNLIKELY(size.isOverflowed()))
+      return runtime.raiseRangeError("resulting string length exceeds limit");
+    allASCII &= string->isASCII();
+  }
+  auto builder = StringBuilder::createStringBuilder(runtime, size, allASCII);
+  if (LLVM_UNLIKELY(builder == ExecutionStatus::EXCEPTION))
+    return ExecutionStatus::EXCEPTION;
+  for (uint32_t i = 0, e = args.getArgCount(); i < e; ++i)
+    builder->appendStringPrim(
+        Handle<StringPrimitive>::vmcast(args.getArgHandle(i)));
+  return builder->getStringPrimitive().getHermesValue();
+}
+
+
+/// Internal arguments: actual method, receiver, finite integral start/end,
+/// followed by distinct string literals. Return the matching index or -1.
+/// Only primitive strings with the original native slice take the fast path.
+CallResult<HermesValue> hermesBuiltinStringSliceMatch(void *, Runtime &runtime) {
+  NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
+  auto *native = dyn_vmcast<NativeFunction>(args.getArg(0));
+  if (native && native->getFunctionPtr() == stringPrototypeSlice &&
+      args.getArg(1).isString()) {
+    auto str = Handle<StringPrimitive>::vmcast(args.getArgHandle(1));
+    double length = str->getStringLength();
+    double start = args.getArg(2).getNumber();
+    double end = args.getArg(3).getNumber();
+    uint32_t from = start < 0 ? std::max(length + start, 0.0)
+                              : std::min(start, length);
+    uint32_t to = end < 0 ? std::max(length + end, 0.0)
+                          : std::min(end, length);
+    uint32_t span = to > from ? to - from : 0;
+    auto view = StringPrimitive::createStringView(runtime, str).slice(from, span);
+    for (uint32_t i = 4; i < args.getArgCount(); ++i) {
+      auto literal = Handle<StringPrimitive>::vmcast(args.getArgHandle(i));
+      if (literal->getStringLength() == span &&
+          view.equals(StringPrimitive::createStringView(runtime, literal)))
+        return HermesValue::encodeTrustedNumberValue(i - 4);
+    }
+    return HermesValue::encodeTrustedNumberValue(-1);
+  }
+  auto callee = Handle<Callable>::dyn_vmcast(args.getArgHandle(0));
+  if (!callee)
+    return runtime.raiseTypeErrorForValue(
+        args.getArgHandle(0), " is not a function");
+  auto result = Callable::executeCall2(
+      callee, runtime, args.getArgHandle(1), args.getArg(2), args.getArg(3));
+  if (result == ExecutionStatus::EXCEPTION)
+    return ExecutionStatus::EXCEPTION;
+  for (uint32_t i = 4; i < args.getArgCount(); ++i)
+    if (strictEqualityTest(result->get(), args.getArg(i)))
+      return HermesValue::encodeTrustedNumberValue(i - 4);
+  return HermesValue::encodeTrustedNumberValue(-1);
+}
+
+
+/// No property reads, getters, lazy initialization, allocation or proxy traps.
+/// An inconclusive hidden-class query leaves the original operation in charge.
+static bool absentTagWithoutUserCode(Runtime &runtime, JSObject *object) {
+  for (; object; object = object->getParent(runtime)) {
+    if (object->isLazy() || object->isHostObject() || object->isProxyObject())
+      return false;
+    NamedPropertyDescriptor desc;
+    auto found = JSObject::tryGetOwnNamedDescriptorFast(
+        object, runtime, Predefined::getSymbolID(Predefined::SymbolToStringTag), desc);
+    if (!found || *found)
+      return false;
+  }
+  return true;
+}
+
+static bool hasNativeStringSliceWithoutUserCode(Runtime &runtime) {
+  for (JSObject *object = runtime.stringPrototype.get(); object; object = object->getParent(runtime)) {
+    if (object->isLazy() || object->isHostObject() || object->isProxyObject())
+      return false;
+    NamedPropertyDescriptor desc;
+    auto found = JSObject::tryGetOwnNamedDescriptorFast(
+        object, runtime, Predefined::getSymbolID(Predefined::slice), desc);
+    if (!found)
+      return false;
+    if (!*found)
+      continue;
+    if (desc.flags.accessor)
+      return false;
+    auto value = JSObject::getNamedSlotValueUnsafe(object, runtime, desc).unboxToHV(runtime);
+    auto *native = dyn_vmcast<NativeFunction>(value);
+    return native && native->getFunctionPtr() == stringPrototypeSlice;
+  }
+  return false;
+}
+
+static HermesValue objectTagWithoutUserCode(Runtime &runtime, HermesValue value) {
+  auto string = [&runtime](Predefined::Str id) {
+    return HermesValue::encodeStringValue(runtime.getPredefinedString(id));
+  };
+  if (value.isUndefined())
+    return string(Predefined::squareObjectUndefined);
+  if (value.isNull())
+    return string(Predefined::squareObjectNull);
+  if (value.getRaw() == runtime.getGlobal().getHermesValue().getRaw())
+    return string(Predefined::squareObjectGlobal);
+  if (!value.isObject()) {
+    JSObject *prototype;
+    Predefined::Str tag;
+    if (value.isString()) {
+      prototype = runtime.stringPrototype.get(); tag = Predefined::squareObject_JSString;
+    } else if (value.isNumber()) {
+      prototype = runtime.numberPrototype.get(); tag = Predefined::squareObject_JSNumber;
+    } else if (value.isBool()) {
+      prototype = runtime.booleanPrototype.get(); tag = Predefined::squareObject_JSBoolean;
+    } else {
+      return HermesValue::encodeEmptyValue();
+    }
+    return absentTagWithoutUserCode(runtime, prototype) ? string(tag) : HermesValue::encodeEmptyValue();
+  }
+  auto *object = vmcast<JSObject>(value);
+  if (!absentTagWithoutUserCode(runtime, object))
+    return HermesValue::encodeEmptyValue();
+  if (vmisa<JSArray>(value)) return string(Predefined::squareObject_JSArray);
+  if (vmisa<JSString>(value)) return string(Predefined::squareObject_JSString);
+  if (vmisa<Arguments>(value)) return string(Predefined::squareObject_Arguments);
+  if (vmisa<Callable>(value)) return string(Predefined::squareObject_JSFunction);
+  if (vmisa<JSError>(value)) return string(Predefined::squareObject_JSError);
+  if (vmisa<JSBoolean>(value)) return string(Predefined::squareObject_JSBoolean);
+  if (vmisa<JSNumber>(value)) return string(Predefined::squareObject_JSNumber);
+  if (vmisa<JSDate>(value)) return string(Predefined::squareObject_JSDate);
+  if (vmisa<JSRegExp>(value)) return string(Predefined::squareObject_JSRegExp);
+  return string(Predefined::squareObject_JSObject);
+}
+
+/// Arguments: captured .call, captured toString, receiver, comparison literals.
+CallResult<HermesValue> hermesBuiltinObjectTagSliceMatch(void *, Runtime &runtime) {
+  NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
+  struct : public Locals { PinnedValue<> value; PinnedValue<> slice; } lv;
+  LocalsRAII lraii(runtime, &lv);
+  auto *call = dyn_vmcast<NativeFunction>(args.getArg(0));
+  auto *method = dyn_vmcast<NativeFunction>(args.getArg(1));
+  if (call && call->getFunctionPtr() == functionPrototypeCall &&
+      method && method->getFunctionPtr() == objectPrototypeToString) {
+    lv.value = objectTagWithoutUserCode(runtime, args.getArg(2));
+    if (!lv.value->isEmpty() && hasNativeStringSliceWithoutUserCode(runtime)) {
+      auto str = Handle<StringPrimitive>::vmcast(Handle<>{lv.value});
+      auto view = StringPrimitive::createStringView(runtime, str).slice(8, str->getStringLength() - 9);
+      for (uint32_t i = 3; i < args.getArgCount(); ++i) {
+        auto literal = Handle<StringPrimitive>::vmcast(args.getArgHandle(i));
+        if (view.equals(StringPrimitive::createStringView(runtime, literal)))
+          return HermesValue::encodeTrustedNumberValue(i - 3);
+      }
+      return HermesValue::encodeTrustedNumberValue(-1);
+    }
+  }
+  auto originalCall = Handle<Callable>::dyn_vmcast(args.getArgHandle(0));
+  if (!originalCall)
+    return runtime.raiseTypeErrorForValue(args.getArgHandle(0), " is not a function");
+  auto result = Callable::executeCall1(originalCall, runtime, args.getArgHandle(1), args.getArg(2));
+  if (result == ExecutionStatus::EXCEPTION)
+    return ExecutionStatus::EXCEPTION;
+  lv.value = std::move(*result);
+  auto sliceResult = lv.value->isObject()
+      ? JSObject::getNamed_RJS(Handle<JSObject>::vmcast(Handle<>{lv.value}), runtime, Predefined::getSymbolID(Predefined::slice))
+      : Interpreter::getByIdTransient_RJS(runtime, lv.value, Predefined::getSymbolID(Predefined::slice));
+  if (sliceResult == ExecutionStatus::EXCEPTION)
+    return ExecutionStatus::EXCEPTION;
+  lv.slice = std::move(*sliceResult);
+  auto slice = Handle<Callable>::dyn_vmcast(Handle<>{lv.slice});
+  if (!slice)
+    return runtime.raiseTypeErrorForValue(lv.slice, " is not a function");
+  auto sliced = Callable::executeCall2(slice, runtime, lv.value,
+      HermesValue::encodeTrustedNumberValue(8), HermesValue::encodeTrustedNumberValue(-1));
+  if (sliced == ExecutionStatus::EXCEPTION)
+    return ExecutionStatus::EXCEPTION;
+  for (uint32_t i = 3; i < args.getArgCount(); ++i)
+    if (strictEqualityTest(sliced->get(), args.getArg(i)))
+      return HermesValue::encodeTrustedNumberValue(i - 3);
+  return HermesValue::encodeTrustedNumberValue(-1);
+}
+
+
+/// Arguments: proven key callable, this, object, map, field literal, strict.
+/// Return the original map value's truthiness; if false, mark the key first.
+CallResult<HermesValue> hermesBuiltinReadonlyKeyedMark(void *, Runtime &runtime) {
+  NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
+  struct : public Locals { PinnedValue<> key; PinnedValue<> originalKey; PinnedValue<> mark; } lv;
+  LocalsRAII lraii(runtime, &lv);
+  lv.mark = HermesValue::encodeBoolValue(true);
+  auto callee = Handle<Callable>::vmcast(args.getArgHandle(0));
+  bool reusable = false;
+  if (auto *object = dyn_vmcast<JSObject>(args.getArg(2))) {
+    if (!object->isProxyObject() && !object->isHostObject() && !object->isLazy()) {
+      auto name = runtime.getIdentifierTable().getSymbolHandleFromPrimitive(
+          runtime, createPseudoHandle(vmcast<StringPrimitive>(args.getArg(4))));
+      if (name == ExecutionStatus::EXCEPTION)
+        return ExecutionStatus::EXCEPTION;
+      // Interning may collect; reload the object from its argument handle.
+      object = vmcast<JSObject>(args.getArg(2));
+      NamedPropertyDescriptor desc;
+      auto found = JSObject::tryGetOwnNamedDescriptorFast(object, runtime, **name, desc);
+      if (found && *found && !desc.flags.accessor && !desc.flags.writable &&
+          !desc.flags.configurable && !desc.flags.indexed && !desc.flags.internalSetter) {
+        auto value = JSObject::getNamedSlotValueUnsafe(object, runtime, desc).unboxToHV(runtime);
+        if (value.isNumber() && toBoolean(value)) {
+          lv.key = value;
+          lv.originalKey = value;
+          reusable = true;
+        }
+      }
+    }
+  }
+  if (reusable) {
+    // Canonical string key: conversion and interning happen once, even when
+    // the map getter mutates other state. The guarded own field cannot change.
+    auto text = toString_RJS(runtime, lv.key);
+    if (text == ExecutionStatus::EXCEPTION)
+      return ExecutionStatus::EXCEPTION;
+    auto symbol = runtime.getIdentifierTable().getSymbolHandleFromPrimitive(runtime, std::move(*text));
+    if (symbol == ExecutionStatus::EXCEPTION)
+      return ExecutionStatus::EXCEPTION;
+    lv.key = HermesValue::encodeStringValue(runtime.getStringPrimFromSymbolID(**symbol));
+  } else {
+    auto key = Callable::executeCall1(callee, runtime, args.getArgHandle(1), args.getArg(2));
+    if (key == ExecutionStatus::EXCEPTION)
+      return ExecutionStatus::EXCEPTION;
+    lv.key = std::move(*key);
+  }
+  auto map = args.getArgHandle(3);
+  auto current = map->isObject()
+      ? JSObject::getComputed_RJS(Handle<JSObject>::vmcast(map), runtime, lv.key)
+      : Interpreter::getByValTransient_RJS(runtime, map, lv.key);
+  if (current == ExecutionStatus::EXCEPTION)
+    return ExecutionStatus::EXCEPTION;
+  if (toBoolean(current->get()))
+    return HermesValue::encodeBoolValue(true);
+  if (!reusable) {
+    auto key = Callable::executeCall1(callee, runtime, args.getArgHandle(1), args.getArg(2));
+    if (key == ExecutionStatus::EXCEPTION)
+      return ExecutionStatus::EXCEPTION;
+    lv.key = std::move(*key);
+  }
+  const bool strict = args.getArg(5).getBool();
+  // Strict assignment errors include the original key representation.
+  Handle<> storeKey = reusable && strict ? Handle<>{lv.originalKey} : Handle<>{lv.key};
+  if (map->isObject()) {
+    auto flags = PropOpFlags();
+    if (strict) flags = flags.plusThrowOnError();
+    auto stored = JSObject::putComputed_RJS(Handle<JSObject>::vmcast(map), runtime, storeKey, lv.mark, flags);
+    if (stored == ExecutionStatus::EXCEPTION)
+      return ExecutionStatus::EXCEPTION;
+  } else if (Interpreter::putByValTransient_RJS(runtime, map, storeKey, lv.mark, strict) == ExecutionStatus::EXCEPTION) {
+    return ExecutionStatus::EXCEPTION;
+  }
+  return HermesValue::encodeBoolValue(false);
+}
+
 void createHermesBuiltins(Runtime &runtime) {
   struct : public Locals {
     PinnedValue<NativeFunction> method;
@@ -945,6 +1211,16 @@ void createHermesBuiltins(Runtime &runtime) {
     lv.method = std::move(*methodRes);
     runtime.registerBuiltin(builtinIndex, *lv.method);
   };
+
+  defineInternMethod(
+      BuiltinMethod::HermesBuiltin_stringSliceMatch,
+      Predefined::stringSliceMatch, hermesBuiltinStringSliceMatch, 4);
+
+  defineInternMethod(BuiltinMethod::HermesBuiltin_objectTagSliceMatch,
+      Predefined::objectTagSliceMatch, hermesBuiltinObjectTagSliceMatch, 3);
+
+  defineInternMethod(BuiltinMethod::HermesBuiltin_readonlyKeyedMark,
+      Predefined::readonlyKeyedMark, hermesBuiltinReadonlyKeyedMark, 6);
 
   // HermesBuiltin function properties
   namespace P = Predefined;
@@ -1011,6 +1287,9 @@ void createHermesBuiltins(Runtime &runtime) {
       B::HermesBuiltin_initRegexNamedGroups,
       P::initRegexNamedGroups,
       hermesBuiltinInitRegexNamedGroups);
+
+  defineInternMethod(
+      B::HermesBuiltin_stringConcat, P::concat, hermesBuiltinStringConcat);
 
   // Define the 'requireFast' function, which takes a number argument.
   defineInternMethod(

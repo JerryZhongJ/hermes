@@ -1,0 +1,146 @@
+{
+  "static shapes": {
+    "Pair": {
+      "properties": [
+        {
+          "name": "x",
+          "type": "number"
+        },
+        {
+          "name": "y",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 14,
+          "column": 12
+        },
+        "end": {
+          "line": 14,
+          "column": 24
+        }
+      },
+      "shape": "Pair"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 1,
+          "column": 31
+        },
+        "end": {
+          "line": 1,
+          "column": 32
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 3,
+          "column": 15
+        },
+        "end": {
+          "line": 3,
+          "column": 16
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 7,
+          "column": 58
+        },
+        "end": {
+          "line": 7,
+          "column": 59
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 8,
+          "column": 36
+        },
+        "end": {
+          "line": 8,
+          "column": 37
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 9,
+          "column": 32
+        },
+        "end": {
+          "line": 9,
+          "column": 33
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 9,
+          "column": 38
+        },
+        "end": {
+          "line": 9,
+          "column": 39
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 11,
+          "column": 14
+        },
+        "end": {
+          "line": 11,
+          "column": 15
+        }
+      },
+      "shape": "Pair"
+    },
+    {
+      "target range": {
+        "file": "hbc-returned-field.js",
+        "start": {
+          "line": 11,
+          "column": 39
+        },
+        "end": {
+          "line": 11,
+          "column": 40
+        }
+      },
+      "shape": "Pair"
+    }
+  ]
+}

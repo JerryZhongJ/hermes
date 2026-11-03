@@ -1,0 +1,196 @@
+{
+  "static shapes": {
+    "Box": {
+      "properties": [
+        {
+          "name": "x",
+          "type": "number"
+        }
+      ]
+    },
+    "Method": {
+      "properties": [
+        {
+          "name": "method",
+          "type": "closure",
+          "target function": {
+            "file": "hbc-speculative.js",
+            "start": {
+              "line": 5,
+              "column": 1
+            },
+            "end": {
+              "line": 5,
+              "column": 33
+            }
+          }
+        }
+      ]
+    },
+    "Unicode": {
+      "properties": [
+        {
+          "name": "名字",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "type guards": [
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 7,
+          "column": 14
+        },
+        "end": {
+          "line": 7,
+          "column": 15
+        }
+      },
+      "type": "number"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 12,
+          "column": 17
+        },
+        "end": {
+          "line": 12,
+          "column": 18
+        }
+      },
+      "type": "closure",
+      "target function": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 5,
+          "column": 1
+        },
+        "end": {
+          "line": 5,
+          "column": 33
+        }
+      }
+    }
+  ],
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 8,
+          "column": 30
+        },
+        "end": {
+          "line": 8,
+          "column": 36
+        }
+      },
+      "shape": "Box"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 13,
+          "column": 32
+        },
+        "end": {
+          "line": 13,
+          "column": 48
+        }
+      },
+      "shape": "Method"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 16,
+          "column": 33
+        },
+        "end": {
+          "line": 16,
+          "column": 42
+        }
+      },
+      "shape": "Unicode"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 9,
+          "column": 18
+        },
+        "end": {
+          "line": 9,
+          "column": 19
+        }
+      },
+      "shape": "Box"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 10,
+          "column": 19
+        },
+        "end": {
+          "line": 10,
+          "column": 20
+        }
+      },
+      "shape": "Box"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 14,
+          "column": 21
+        },
+        "end": {
+          "line": 14,
+          "column": 22
+        }
+      },
+      "shape": "Method"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 15,
+          "column": 22
+        },
+        "end": {
+          "line": 15,
+          "column": 23
+        }
+      },
+      "shape": "Method"
+    },
+    {
+      "target range": {
+        "file": "hbc-speculative.js",
+        "start": {
+          "line": 17,
+          "column": 22
+        },
+        "end": {
+          "line": 17,
+          "column": 23
+        }
+      },
+      "shape": "Unicode"
+    }
+  ]
+}

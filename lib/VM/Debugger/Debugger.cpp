@@ -75,6 +75,10 @@ llvh::Optional<uint32_t> Debugger::findJumpTarget(
 
   switch (ip->opCode) {
 #include "hermes/BCGen/HBC/BytecodeList.def"
+    case OpCode::JmpHasStaticShapeLong:
+      return offset + ip->iJmpHasStaticShapeLong.op1;
+    case OpCode::JmpNotHasStaticShapeLong:
+      return offset + ip->iJmpNotHasStaticShapeLong.op1;
     default:
       return llvh::None;
   }

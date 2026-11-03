@@ -10,6 +10,7 @@
 #include "BytecodeGenerator.h"
 #include "hermes/AST/TransformAST.h"
 #include "hermes/BCGen/HBC/BCProviderFromSrc.h"
+#include "hermes/BCGen/HBC/Passes.h"
 #include "hermes/IRGen/IRGen.h"
 #include "hermes/Optimizer/PassManager/Pipeline.h"
 #include "hermes/Parser/JSParser.h"
@@ -27,6 +28,7 @@ namespace hermes {
 namespace hbc {
 
 void fullOptimizationPipeline(Module &M) {
+  selectSpeculativeGuards(&M);
   hermes::runFullOptimizationPasses(M);
 }
 

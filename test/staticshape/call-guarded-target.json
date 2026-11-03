@@ -1,0 +1,16 @@
+{
+  "type guards": [
+    {
+      "target range": {
+        "file": "call-guarded-target.js",
+        "start": {"line": 15, "column": 10},
+        "end": {"line": 15, "column": 12}
+      },
+      "type": "closure",
+      "target function": {
+        "start": {"line": 19, "column": 3},
+        "end": {"line": 21, "column": 4}
+      }
+    }
+  ]
+}

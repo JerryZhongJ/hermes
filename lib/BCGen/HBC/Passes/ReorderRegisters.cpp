@@ -17,12 +17,15 @@ namespace hermes::hbc {
 static bool run(Function *F, HVMRegisterAllocator &RA) {
   uint32_t totalRegCount = RA.getMaxHVMRegisterUsage();
 
-  // If there's no registers, nothing to do.
-  // If the function has to spill registers, don't reorder to avoid having to
-  // deal with the spill registers.
-  if (totalRegCount == 0 || !SpillRegisters::isShort(totalRegCount - 1)) {
+  if (totalRegCount == 0)
     return false;
-  }
+  // Spilling uses only Other registers. Place their frequently used values
+  // before Reg8's boundary while call-frame/spill registers are not emitted.
+  bool reorderSpills = !SpillRegisters::isShort(totalRegCount - 1) &&
+      RA.getMaxRegisterUsage(RegClass::Number) == 0 &&
+      RA.getMaxRegisterUsage(RegClass::NonPtr) == 0;
+  if (!SpillRegisters::isShort(totalRegCount - 1) && !reorderSpills)
+    return false;
 
   /// Store info on how to sort each register.
   struct RegSortData {
@@ -92,22 +95,28 @@ static bool run(Function *F, HVMRegisterAllocator &RA) {
     double loopScore = std::pow(kLoopMultiplier, (double)nestingDepth);
 
     for (Instruction &I : BB) {
-      if (!I.hasOutput() || !RA.isAllocated(&I))
+      if (!RA.isAllocated(&I) || (!I.hasOutput() && !reorderSpills))
         continue;
       Register reg = RA.getRegister(&I);
-      RegSortData &regTypeData =
-          regTypes[(size_t)reg.getClass()][RA.getHVMRegisterIndex(reg)];
-      // Update the type of the register.
-      regTypeData.reg = reg;
-      // Add to the score for the result.
-      regTypeData.score += loopScore;
+      if (reg.getClass() != RegClass::NoOutput) {
+        RegSortData &regTypeData =
+            regTypes[(size_t)reg.getClass()][RA.getHVMRegisterIndex(reg)];
+        regTypeData.reg = reg;
+        if (I.hasOutput())
+          regTypeData.score += loopScore;
+      }
       // Add to the score for each operand.
       for (unsigned i = 0, e = I.getNumOperands(); i < e; ++i) {
         Instruction *op = llvh::dyn_cast<Instruction>(I.getOperand(i));
         if (op && RA.isAllocated(op)) {
           auto opReg = RA.getRegister(op);
-          regTypes[(size_t)opReg.getClass()][RA.getHVMRegisterIndex(opReg)]
-              .score += loopScore;
+          if (opReg.getClass() == RegClass::NoOutput)
+            continue;
+          auto &data =
+              regTypes[(size_t)opReg.getClass()][RA.getHVMRegisterIndex(opReg)];
+          if (reorderSpills)
+            data.reg = opReg;
+          data.score += loopScore;
         }
       }
     }
@@ -125,13 +134,17 @@ static bool run(Function *F, HVMRegisterAllocator &RA) {
   // Index is Register, value is index within its register class.
   llvh::SmallVector<uint32_t, 32> remapping[(size_t)RegClass::_last];
 
-  for (size_t regClass = 1; regClass < (size_t)RegClass::Other; ++regClass) {
+  size_t lastClass = reorderSpills ? (size_t)RegClass::_last
+                                   : (size_t)RegClass::Other;
+  for (size_t regClass = 1; regClass < lastClass; ++regClass) {
     auto &rt = regTypes[regClass];
     // Sort the registers in the class.
     std::sort(
         rt.begin(),
         rt.end(),
         [](const RegSortData &a, const RegSortData &b) -> bool {
+          if (a.reg.isValid() != b.reg.isValid())
+            return a.reg.isValid();
           // Sort by score, then by register index.
           // Place higher numbers earlier.
           return std::tuple{a.score, a.reg.getIndexInClass()} >
@@ -153,11 +166,11 @@ static bool run(Function *F, HVMRegisterAllocator &RA) {
   // Reassign registers according to the mapping.
   for (BasicBlock &BB : *F) {
     for (Instruction &I : BB) {
-      if (!I.hasOutput() || !RA.isAllocated(&I))
+      if (!RA.isAllocated(&I) || (!I.hasOutput() && !reorderSpills))
         continue;
       auto reg = RA.getRegister(&I);
-      // Don't remap "Other" registers.
-      if (reg.getClass() == RegClass::Other)
+      if (reg.getClass() == RegClass::NoOutput ||
+          (reg.getClass() == RegClass::Other && !reorderSpills))
         continue;
       uint32_t newIdx =
           remapping[(size_t)reg.getClass()][reg.getIndexInClass()];

@@ -13,6 +13,7 @@
 #include "hermes/BCGen/HBC/HBC.h"
 #include "hermes/BCGen/HBC/HVMRegisterAllocator.h"
 #include "hermes/BCGen/MovElimination.h"
+#include "hermes/IRGen/AnnotationLoader.h"
 #include "hermes/SourceMap/SourceMapGenerator.h"
 #include "hermes/Support/BigIntSupport.h"
 #include "hermes/Support/Statistic.h"
@@ -152,6 +153,603 @@ class HBCISel {
   /// The register allocator.
   HVMRegisterAllocator &RA_;
 
+  /// A copy is available when every incoming path has already made these
+  /// physical registers equal, without subsequently writing either one.
+  /// Keep the IR value/register mapping: later users still need the original
+  /// destination even when this particular bytecode write is redundant.
+  bool haveSameValueAt(
+      Instruction *at, unsigned dst, unsigned src, bool localOnly = false) {
+    if (dst == src)
+      return true;
+    llvh::SmallVector<std::pair<BasicBlock *, Instruction *>, 8> work{
+        {at->getParent(), at}};
+    llvh::SmallPtrSet<BasicBlock *, 16> visited;
+    while (!work.empty()) {
+      auto [block, before] = work.pop_back_val();
+      bool found = false;
+      auto it = before ? before->getIterator() : block->end();
+      while (it != block->begin()) {
+        auto &inst = *--it;
+        if (llvh::isa<MovInst>(&inst) || llvh::isa<LIRSpillMovInst>(&inst)) {
+          auto *copy = llvh::cast<SingleOperandInst>(&inst);
+          auto d = encodeValue(copy);
+          auto s = encodeValue(copy->getSingleOperand());
+          if ((d == dst && s == src) || (d == src && s == dst)) {
+            found = true;
+            break;
+          }
+        }
+        // Calls use implicit call-frame slots; exception/resume/debugger
+        // entries do not inherit the normal predecessor's register state.
+        if (llvh::isa<BaseCallInst>(&inst) || llvh::isa<CatchInst>(&inst) ||
+            llvh::isa<DebuggerInst>(&inst) ||
+            llvh::isa<SaveAndYieldInst>(&inst) ||
+            llvh::isa<ResumeGeneratorInst>(&inst))
+          return false;
+        // These are allocation metadata and emit no register write.
+        if (llvh::isa<PhiInst>(&inst) || llvh::isa<ImplicitMovInst>(&inst) ||
+            llvh::isa<AllocStackInst>(&inst) ||
+            llvh::isa<LIRDeadValueInst>(&inst))
+          continue;
+        if (inst.hasOutput() && RA_.isAllocated(&inst)) {
+          auto written = encodeValue(&inst);
+          if (written == dst || written == src)
+            return false;
+        }
+        if (inst.getSideEffect().getWriteStack()) {
+          for (unsigned i = 0, e = inst.getNumOperands(); i != e; ++i) {
+            auto *operand = inst.getOperand(i);
+            if (llvh::isa<AllocStackInst>(operand)) {
+              auto written = encodeValue(operand);
+              if (written == dst || written == src)
+                return false;
+            }
+          }
+        }
+      }
+      if (found)
+        continue;
+      if (localOnly || block == &F_->front() || pred_empty(block))
+        return false;
+      for (auto *pred : predecessors(block))
+        if (visited.insert(pred).second)
+          work.emplace_back(pred, nullptr);
+    }
+    return true;
+  }
+
+  bool isRedundantMov(MovInst *mov) {
+    return haveSameValueAt(
+        mov, encodeValue(mov), encodeValue(mov->getSingleOperand()));
+  }
+
+  bool generateIncrementCompare(
+      Instruction *add,
+      Value *left,
+      Value *right,
+      BasicBlock *next) {
+    // Do not jump past the async check emitted immediately before a terminator.
+    constexpr bool enableCompactNumericLoop = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+    bool unary = add->getKind() == ValueKind::UnaryIncInstKind;
+    if (!enableCompactNumericLoop ||
+        !bytecodeGenerationOptions_.optimizationEnabled ||
+        asyncBreakChecks_.count(add->getParent()) ||
+        !left->getType().isNumberType() ||
+        (!unary && !right->getType().isNumberType()))
+      return false;
+    auto isOne = [](Value *value) {
+      if (auto *load = llvh::dyn_cast<LIRLoadConstInst>(value))
+        value = load->getSingleOperand();
+      auto *number = llvh::dyn_cast<LiteralNumber>(value);
+      return number && number->getValue() == 1.0;
+    };
+    Value *input = unary ? left : isOne(right) ? left : isOne(left) ? right : nullptr;
+    if (!input)
+      return false;
+    auto *following = add->getNextNode();
+    auto *copy = llvh::dyn_cast_or_null<MovInst>(following);
+    if (copy)
+      following = copy->getNextNode();
+    if (!following)
+      return false;
+    Value *compared;
+    Value *bound;
+    BasicBlock *trueBlock;
+    BasicBlock *falseBlock;
+    if (auto *branch = llvh::dyn_cast<HBCFCompareBranchInst>(following)) {
+      if (branch->getKind() != ValueKind::HBCFCmpBrLessThanInstKind &&
+          branch->getKind() != ValueKind::HBCFCmpBrGreaterThanInstKind)
+        return false;
+      compared = branch->getLeftHandSide();
+      bound = branch->getRightHandSide();
+      if (branch->getKind() == ValueKind::HBCFCmpBrGreaterThanInstKind)
+        std::swap(compared, bound);
+      trueBlock = branch->getTrueDest();
+      falseBlock = branch->getFalseDest();
+    } else if (auto *branch = llvh::dyn_cast<HBCCompareBranchInst>(following)) {
+      if (branch->getKind() != ValueKind::CmpBrLessThanInstKind &&
+          branch->getKind() != ValueKind::CmpBrGreaterThanInstKind)
+        return false;
+      compared = branch->getLeftHandSide();
+      bound = branch->getRightHandSide();
+      if (branch->getKind() == ValueKind::CmpBrGreaterThanInstKind)
+        std::swap(compared, bound);
+      trueBlock = branch->getTrueDest();
+      falseBlock = branch->getFalseDest();
+    } else {
+      return false;
+    }
+    if (compared != add || !bound->getType().isNumberType())
+      return false;
+    auto result = encodeValue(add);
+    auto src = encodeValue(input);
+    auto limit = encodeValue(bound);
+    if (std::max({result, src, limit}) > UINT8_MAX)
+      return false;
+    if (copy) {
+      auto dst = encodeValue(copy);
+      auto from = encodeValue(copy->getSingleOperand());
+      // Moving the copy ahead of the pure add must preserve physical values,
+      // not just distinct SSA names: RA can reuse the same register for both.
+      if (dst == result || dst == src || dst == limit || from == result)
+        return false;
+      if (!isRedundantMov(copy))
+        emitMovIfNeeded(dst, from);
+      fusedOperations_.insert(copy);
+    }
+    bool invert = next == trueBlock;
+    if (invert)
+      std::swap(trueBlock, falseBlock);
+    auto loc = BCFGen_->emitIncJLessNLong(0, result, src, limit, invert);
+    registerLongJump(loc, trueBlock);
+    if (next != falseBlock)
+      registerLongJump(BCFGen_->emitJmpLong(0), falseBlock);
+    fusedOperations_.insert(following);
+    return true;
+  }
+
+  DenseSet<const Instruction *> fusedOperations_;
+  DenseMap<BasicBlock *, BasicBlock *> checkedSuccessors_;
+  DenseMap<const LiteralStaticShape *, uint8_t> staticShapeReadCaches_;
+  using RegisterCopy = std::pair<unsigned, unsigned>;
+
+  Instruction *checkedOperationHead(
+      BasicBlock *block,
+      llvh::SmallVectorImpl<Instruction *> &prefix,
+      llvh::SmallVectorImpl<RegisterCopy> &copies) {
+    for (auto &inst : *block) {
+      if (llvh::isa<PhiInst>(&inst) || llvh::isa<ImplicitMovInst>(&inst) ||
+          llvh::isa<LIRDeadValueInst>(&inst))
+        continue;
+      if (llvh::isa<MovInst>(&inst) ||
+          llvh::isa<UnionNarrowTrustedInst>(&inst)) {
+        auto dest = encodeValue(&inst);
+        auto src = encodeValue(inst.getOperand(0));
+        prefix.push_back(&inst);
+        if (!haveSameValueAt(&inst, dest, src))
+          copies.emplace_back(dest, src);
+        continue;
+      }
+      return &inst;
+    }
+    return nullptr;
+  }
+
+  unsigned beforeCopies(
+      unsigned reg,
+      ArrayRef<RegisterCopy> copies) {
+    for (auto it = copies.rbegin(); it != copies.rend(); ++it)
+      if (reg == it->first)
+        reg = it->second;
+    return reg;
+  }
+
+  bool generateCheckedMath(
+      HBCCmpBrTypeOfIsInst *guard,
+      BasicBlock *next,
+      bool emitCode = true) {
+    if (!bytecodeGenerationOptions_.optimizationEnabled)
+      return false;
+    auto number = TypeOfIsTypes().withNumber(true);
+    auto types = guard->getTypes()->getData();
+    if (types != number && types != number.invert())
+      return false;
+    auto *fast = types == number ? guard->getTrueDest() : guard->getFalseDest();
+    auto *slow = types == number ? guard->getFalseDest() : guard->getTrueDest();
+    if (fast == guard->getParent() || pred_count(fast) != 1)
+      return false;
+    llvh::SmallVector<Instruction *, 4> prefix;
+    llvh::SmallVector<RegisterCopy, 4> copies;
+    auto *operation = checkedOperationHead(fast, prefix, copies);
+    Value *left;
+    Value *right;
+    if (auto *math = llvh::dyn_cast_or_null<FBinaryMathInst>(operation)) {
+      left = math->getLeft();
+      right = math->getRight();
+    } else if (auto *math = llvh::dyn_cast_or_null<BinaryOperatorInst>(operation)) {
+      left = math->getLeftHandSide();
+      right = math->getRightHandSide();
+    } else {
+      return false;
+    }
+    if (!left->getType().canBeNumber() || !right->getType().canBeNumber())
+      return false;
+    auto result = encodeValue(operation);
+    auto leftDest = encodeValue(left);
+    auto rightDest = encodeValue(right);
+    auto leftSrc = beforeCopies(leftDest, copies);
+    auto rightSrc = beforeCopies(rightDest, copies);
+    auto checked = encodeValue(guard->getArgument());
+    bool checksLeft = haveSameValueAt(guard, checked, leftSrc);
+    bool checksRight = haveSameValueAt(guard, checked, rightSrc);
+    if (!checksLeft && !checksRight)
+      return false;
+    // Preserve the exact failure condition. Even a speculative false edge may
+    // have been optimized under its original condition, so do not introduce an
+    // extra failure for an input that the old successful path did not prove.
+    if (!(checksLeft || left->getType().isNumberType()) ||
+        !(checksRight || right->getType().isNumberType()))
+      return false;
+    bool copyInputs = false;
+    for (auto [dest, src] : copies) {
+      if (dest != result && dest != leftDest && dest != rightDest)
+        return false;
+      copyInputs |= dest != result;
+    }
+    if (std::max({result, leftSrc, rightSrc, leftDest, rightDest}) > UINT8_MAX)
+      return false;
+    switch (operation->getKind()) {
+      case ValueKind::FAddInstKind:
+      case ValueKind::BinaryAddInstKind:
+      case ValueKind::FSubtractInstKind:
+      case ValueKind::BinarySubtractInstKind:
+      case ValueKind::FMultiplyInstKind:
+      case ValueKind::BinaryMultiplyInstKind:
+      case ValueKind::FDivideInstKind:
+      case ValueKind::BinaryDivideInstKind:
+        break;
+      default:
+        return false;
+    }
+    // Preserve copying Sub semantics through the unfused IR sequence.
+    if (copyInputs &&
+        (operation->getKind() == ValueKind::FSubtractInstKind ||
+         operation->getKind() == ValueKind::BinarySubtractInstKind))
+      return false;
+    if (!emitCode) {
+      checkedSuccessors_[guard->getParent()] = fast;
+      return true;
+    }
+    offset_t loc;
+#define EMIT_CHECKED_MATH(kind, name)                                  \
+      case ValueKind::kind##InstKind:                                 \
+        loc = copyInputs                                             \
+            ? BCFGen_->emit##name##NCopyOrJumpLong(                    \
+                  0, result, leftSrc, rightSrc, leftDest, rightDest)    \
+            : BCFGen_->emit##name##NOrJumpLong(0, result, leftSrc, rightSrc); \
+        break;
+    switch (operation->getKind()) {
+      EMIT_CHECKED_MATH(FAdd, Add)
+      EMIT_CHECKED_MATH(BinaryAdd, Add)
+      case ValueKind::FSubtractInstKind:
+      case ValueKind::BinarySubtractInstKind:
+        loc = BCFGen_->emitSubNOrJumpLong(0, result, leftSrc, rightSrc);
+        break;
+      EMIT_CHECKED_MATH(FMultiply, Mul)
+      EMIT_CHECKED_MATH(BinaryMultiply, Mul)
+      EMIT_CHECKED_MATH(FDivide, Div)
+      EMIT_CHECKED_MATH(BinaryDivide, Div)
+      default:
+        return false;
+    }
+#undef EMIT_CHECKED_MATH
+    registerLongJump(loc, slow);
+    if (next != fast)
+      registerLongJump(BCFGen_->emitJmpLong(0), fast);
+    fusedOperations_.insert(operation);
+    for (auto *inst : prefix)
+      fusedOperations_.insert(inst);
+    return true;
+  }
+
+  bool generateCheckedRead(LoadPropertyInst *load, BasicBlock *next) {
+    auto nextEmitted = [](Instruction *inst) {
+      while (inst && (llvh::isa<PhiInst>(inst) ||
+                      llvh::isa<ImplicitMovInst>(inst) ||
+                      llvh::isa<AllocStackInst>(inst)))
+        inst = inst->getNextNode();
+      return inst;
+    };
+    auto *check = nextEmitted(load->getNextNode());
+    SingleOperandInst *copy = nullptr;
+    if (check && (llvh::isa<MovInst>(check) ||
+                  llvh::isa<UnionNarrowTrustedInst>(check))) {
+      copy = static_cast<SingleOperandInst *>(check);
+      check = nextEmitted(copy->getNextNode());
+    }
+    auto *branch = load->getParent()->getTerminator();
+    Value *argument;
+    TypeOfIsTypes types;
+    BasicBlock *trueDest;
+    BasicBlock *falseDest;
+    if (auto *guard = llvh::dyn_cast_or_null<HBCCmpBrTypeOfIsInst>(check)) {
+      if (guard != branch || generateCheckedMath(guard, next, false))
+        return false;
+      argument = guard->getArgument();
+      types = guard->getTypes()->getData();
+      trueDest = guard->getTrueDest();
+      falseDest = guard->getFalseDest();
+    } else if (auto *guard = llvh::dyn_cast_or_null<TypeOfIsInst>(check)) {
+      auto *cond = llvh::dyn_cast<CondBranchInst>(branch);
+      if (!guard->hasOneUser() || !cond ||
+          cond->getCondition() != guard ||
+          nextEmitted(guard->getNextNode()) != branch)
+        return false;
+      argument = guard->getArgument();
+      types = guard->getTypes()->getData();
+      trueDest = cond->getTrueDest();
+      falseDest = cond->getFalseDest();
+    } else {
+      return false;
+    }
+    auto number = TypeOfIsTypes().withNumber(true);
+    if (argument != load || (types != number && types != number.invert()))
+      return false;
+    auto *fast = types == number ? trueDest : falseDest;
+    auto *slow = types == number ? falseDest : trueDest;
+    if (fast == slow || fast == load->getParent() || pred_count(fast) != 1)
+      return false;
+    auto *narrow = nextEmitted(&fast->front());
+    if (!narrow ||
+        (!llvh::isa<UnionNarrowTrustedInst>(narrow) &&
+         !llvh::isa<MovInst>(narrow)) ||
+        narrow->getOperand(0) != load || !narrow->getType().isNumberType())
+      return false;
+    auto result = encodeValue(narrow);
+    auto raw = encodeValue(load);
+    auto object = encodeValue(load->getObject());
+    auto key = encodeValue(load->getProperty());
+    if (std::max({result, raw, object, key}) > UINT8_MAX)
+      return false;
+
+    // Keep the existing layout, including custom-O0's successful taken edge.
+    bool jumpOnNumber = next == slow;
+    offset_t loc;
+    if (copy && encodeValue(copy) != encodeValue(copy->getSingleOperand())) {
+      auto copyTo = encodeValue(copy);
+      auto copyFrom = encodeValue(copy->getSingleOperand());
+      // Reading consumes the old key before the state copy reuses its slot.
+      // The raw result must remain available to the failure continuation.
+      if (copyTo != key || raw == key || copyFrom > UINT8_MAX || next != fast)
+        return false;
+      loc = BCFGen_->emitGetByValNKeyCopyOrJump(
+          0, result, raw, object, key, copyFrom);
+      registerLongJump(loc, slow);
+    } else {
+      loc = BCFGen_->emitGetByValNOrJump(
+          0, result, raw, object, key, jumpOnNumber);
+      registerLongJump(loc, jumpOnNumber ? fast : slow);
+      if (next != (jumpOnNumber ? slow : fast))
+        registerLongJump(BCFGen_->emitJmpLong(0), fast);
+    }
+    fusedOperations_.insert(check);
+    fusedOperations_.insert(branch);
+    fusedOperations_.insert(narrow);
+    if (copy)
+      fusedOperations_.insert(copy);
+    return true;
+  }
+
+  bool generateReadNumeric(LoadPropertyInst *load) {
+    constexpr bool enableReadNumericFusion = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+    constexpr bool enableNativeNumericReadHints = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+    if (!enableReadNumericFusion ||
+        !bytecodeGenerationOptions_.optimizationEnabled || !load->hasOneUser())
+      return false;
+    auto *operation = load->getNextNode();
+    while (operation && (llvh::isa<ImplicitMovInst>(operation) ||
+                         llvh::isa<LIRDeadValueInst>(operation)))
+      operation = operation->getNextNode();
+    if (!operation || operation->getParent() != load->getParent())
+      return false;
+    Value *other = load;
+    unsigned mode = 4;
+    if (auto *number = llvh::dyn_cast<AsNumberInst>(operation)) {
+      if (number->getSingleOperand() != load)
+        return false;
+    } else {
+      Value *left;
+      Value *right;
+      if (auto *math = llvh::dyn_cast<FBinaryMathInst>(operation)) {
+        left = math->getLeft();
+        right = math->getRight();
+      } else if (auto *math = llvh::dyn_cast<BinaryOperatorInst>(operation)) {
+        left = math->getLeftHandSide();
+        right = math->getRightHandSide();
+      } else {
+        return false;
+      }
+      switch (operation->getKind()) {
+        case ValueKind::FAddInstKind:
+        case ValueKind::BinaryAddInstKind:
+          mode = 0;
+          break;
+        case ValueKind::FMultiplyInstKind:
+        case ValueKind::BinaryMultiplyInstKind:
+          mode = 2;
+          break;
+        default:
+          return false;
+      }
+      if (left == load && right != load)
+        other = right;
+      else if (right == load && left != load) {
+        other = left;
+        mode |= 1;
+      } else {
+        return false;
+      }
+      if (!other->getType().canBeNumber() ||
+          (!load->getType().isNumberType() &&
+           !F_->getContext().getAnnotations().hasNativeFloat64ReadHint(
+               load->getLocation()) &&
+           !(enableNativeNumericReadHints &&
+             F_->getContext().getAnnotations().hasNativeNumericReadHint(
+                 load->getLocation()))))
+        return false;
+    }
+    auto raw = encodeValue(load);
+    auto object = encodeValue(load->getObject());
+    auto key = encodeValue(load->getProperty());
+    auto result = encodeValue(operation);
+    auto otherReg = encodeValue(other);
+    if (std::max({raw, object, key, result, otherReg}) > UINT8_MAX ||
+        (mode != 4 && raw == otherReg))
+      return false;
+    constexpr bool enableFloat64NumOpRead = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+    unsigned encodedMode = mode;
+    if (enableFloat64NumOpRead &&
+        F_->getContext().getAnnotations().hasNativeFloat64ReadHint(
+            load->getLocation()))
+      encodedMode |= 0x80;
+    BCFGen_->emitGetByValNumOp(
+        raw, object, key, result, otherReg, encodedMode);
+    fusedOperations_.insert(operation);
+    return true;
+  }
+
+  bool generateCheckedSlot(
+      HasStaticShapeInst *guard,
+      CondBranchInst *branch,
+      BasicBlock *next,
+      bool emitCode = true) {
+    auto *fast = branch->getTrueDest();
+    if (fast == branch->getParent() || pred_count(fast) != 1)
+      return false;
+    llvh::SmallVector<Instruction *, 4> prefix;
+    llvh::SmallVector<RegisterCopy, 4> copies;
+    auto *load = llvh::dyn_cast_or_null<PrLoadInst>(
+        checkedOperationHead(fast, prefix, copies));
+    if (!load || load->getPropIndex() > UINT8_MAX)
+      return false;
+    auto result = encodeValue(load);
+    auto objectDest = encodeValue(load->getObject());
+    auto objectSrc = beforeCopies(objectDest, copies);
+    if (!haveSameValueAt(branch, encodeValue(guard->getArgument()), objectSrc) ||
+        std::max({result, objectSrc, objectDest}) > UINT8_MAX)
+      return false;
+    bool copyInput = false;
+    for (auto [dest, src] : copies) {
+      if (dest != result && dest != objectDest)
+        return false;
+      copyInput |= dest != result;
+    }
+    // Preserve the original success-only copies and all failure registers.
+    // The copying form remains unfused rather than losing shape semantics.
+    if (copyInput)
+      return false;
+    if (!emitCode) {
+      checkedSuccessors_[branch->getParent()] = fast;
+      return true;
+    }
+    auto cache = staticShapeReadCaches_.find(guard->getShape());
+    if (cache == staticShapeReadCaches_.end()) {
+      if (nextPropertyReadCacheIndex_ == PROPERTY_CACHING_DISABLED)
+        return false;
+      cache = staticShapeReadCaches_
+                  .try_emplace(guard->getShape(), nextPropertyReadCacheIndex_++)
+                  .first;
+    }
+    auto shape = BCFGen_->getBytecodeModuleGenerator().getStaticShapeID(
+        guard->getShape()->getData());
+    auto loc = BCFGen_->emitGetOwnBySlotIdxOrJumpLong(
+        0, result, objectSrc, shape, load->getPropIndex(), cache->second);
+    registerLongJump(loc, branch->getFalseDest());
+    if (next != fast)
+      registerLongJump(BCFGen_->emitJmpLong(0), fast);
+    fusedOperations_.insert(load);
+    for (auto *inst : prefix)
+      fusedOperations_.insert(inst);
+    return true;
+  }
+
+  /// Fuse after register allocation, preserving the checked object register.
+  /// Other users and heap effects keep the original check/boolean sequence.
+  bool canFuseStaticShapeBranch(HasStaticShapeInst *shape) {
+    if (!bytecodeGenerationOptions_.optimizationEnabled || !shape->hasOneUser())
+      return false;
+    auto *branch = llvh::dyn_cast<CondBranchInst>(*shape->getUsers().begin());
+    if (!branch || branch->getParent() != shape->getParent() ||
+        branch->getCondition() != shape)
+      return false;
+    auto objectReg = encodeValue(shape->getArgument());
+    auto resultReg = encodeValue(shape);
+    for (auto *inst = shape->getNextNode(); inst != branch;
+         inst = inst->getNextNode()) {
+      auto *mov = llvh::dyn_cast<MovInst>(inst);
+      if (!mov || encodeValue(mov) == objectReg ||
+          encodeValue(mov->getSingleOperand()) == resultReg)
+        return false;
+    }
+    return true;
+  }
+
+  llvh::Optional<NativeSearchKind> nativeSearchKindFor(HBCCallNInst *call) {
+    if (!bytecodeGenerationOptions_.optimizationEnabled ||
+        call->getNumArguments() != 2)
+      return llvh::None;
+    auto unwrap = [](Value *value) {
+      while (auto *inst = llvh::dyn_cast<Instruction>(value)) {
+        if (!llvh::isa<MovInst>(inst) &&
+            !llvh::isa<UnionNarrowTrustedInst>(inst) &&
+            !llvh::isa<ImplicitMovInst>(inst))
+          break;
+        value = inst->getOperand(0);
+      }
+      return value;
+    };
+    auto *load = llvh::dyn_cast<LoadPropertyInst>(unwrap(call->getCallee()));
+    auto *name = load ? llvh::dyn_cast<LiteralString>(load->getProperty()) : nullptr;
+    if (!name)
+      return llvh::None;
+    // The identical optimization is available to ordinary source-proven arrays.
+    if (name->getValue().str() == "includes" &&
+        call->getArgument(1)->getType().isNumberType() &&
+        llvh::isa<AllocArrayInst>(unwrap(call->getArgument(0))))
+      return NativeSearchKind::ArrayIncludesNumber;
+    constexpr bool emitNativeSearchHints = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+    if (!emitNativeSearchHints)
+      return llvh::None;
+    auto hint = call->getParent()->getParent()->getContext().getAnnotations()
+                    .getNativeSearchHint(call->getLocation());
+    if (hint && ((*hint == NativeSearchKind::ArrayIncludesNumber &&
+                  name->getValue().str() == "includes") ||
+                 (*hint == NativeSearchKind::TypedArrayIndexOfNumber &&
+                  name->getValue().str() == "indexOf")))
+      return hint;
+    return llvh::None;
+  }
+
+  bool canFuseClosureTargetBranch(
+      HasClosureTargetInst *check, BasicBlock *next) {
+    if (!bytecodeGenerationOptions_.optimizationEnabled || !check->hasOneUser())
+      return false;
+    auto *branch = llvh::dyn_cast<CondBranchInst>(*check->getUsers().begin());
+    if (!branch || branch->getParent() != check->getParent() ||
+        branch->getCondition() != check || branch->getTrueDest() != next)
+      return false;
+    auto functionReg = encodeValue(check->getArgument());
+    auto resultReg = encodeValue(check);
+    for (auto *inst = check->getNextNode(); inst != branch;
+         inst = inst->getNextNode()) {
+      auto *mov = llvh::dyn_cast<MovInst>(inst);
+      if (!mov || encodeValue(mov) == functionReg ||
+          encodeValue(mov->getSingleOperand()) == resultReg)
+        return false;
+    }
+    return true;
+  }
+
   /// For each Basic Block, we map to its beginning instruction location
   /// and the next basic block. We need this information to resolve jump
   /// targets and exception handler table.
@@ -253,8 +851,19 @@ class HBCISel {
   /// property reads that would otherwise share of cache index.
   enum class PropCacheKind : uint8_t { NormalIdentifier = 0, WithReceiver };
 
-  /// Map from property name & kind to the read cache index for that name.
-  llvh::DenseMap<std::pair<Identifier, int>, uint8_t>
+  /// Partition callable reads by the function target that guides inlining.
+  Function *readCacheTargetFor(Instruction *value) {
+    for (auto *user : value->getUsers()) {
+      if (auto *check = llvh::dyn_cast<HasClosureTargetInst>(user))
+        return check->getClosureTarget();
+      if (auto *narrow = llvh::dyn_cast<UnionNarrowTrustedInst>(user);
+          narrow && narrow->getClosureTarget())
+        return narrow->getClosureTarget();
+    }
+    return nullptr;
+  }
+
+  llvh::DenseMap<std::pair<Identifier, std::pair<int, Function *>>, uint8_t>
       propertyReadCacheIndexForId_;
   llvh::DenseMap<Identifier, uint8_t> propertyWriteCacheIndexForId_;
 
@@ -270,6 +879,7 @@ class HBCISel {
   /// \param k is the kind of property read cache being acquired.
   uint8_t acquirePropertyReadCacheIndex(
       Identifier prop,
+      Function *target = nullptr,
       PropCacheKind k = PropCacheKind::NormalIdentifier);
   uint8_t acquirePropertyWriteCacheIndex(Identifier prop);
 
@@ -732,6 +1342,20 @@ void HBCISel::generateCreatePrivateNameInst(
   BCFGen_->emitCreatePrivateName(dst, id);
 }
 
+namespace {
+// Uint32 is a Number type alias. Only the actual conversion establishes range.
+bool hasUint32Origin(Value *value) {
+  while (true) {
+    if (auto *mov = llvh::dyn_cast<MovInst>(value))
+      value = mov->getSingleOperand();
+    else if (auto *narrow = llvh::dyn_cast<UnionNarrowTrustedInst>(value))
+      value = narrow->getSingleOperand();
+    else
+      return llvh::isa<AsUint32Inst>(value);
+  }
+}
+} // namespace
+
 void HBCISel::generateAsNumberInst(AsNumberInst *Inst, BasicBlock *next) {
   auto dst = encodeValue(Inst);
   auto src = encodeValue(Inst->getSingleOperand());
@@ -753,7 +1377,35 @@ void HBCISel::generateAsInt32Inst(AsInt32Inst *Inst, BasicBlock *next) {
 void HBCISel::generateAsUint32Inst(AsUint32Inst *Inst, BasicBlock *next) {
   auto dst = encodeValue(Inst);
   auto src = encodeValue(Inst->getSingleOperand());
-  BCFGen_->emitToUint32(dst, src);
+  if (Inst->getSingleOperand()->getType().isNumberType()) {
+    // Both instructions are pure Number work. Require adjacency after RA so
+    // no register write, call or observable operation is moved or repeated.
+    auto following = std::next(Inst->getIterator());
+    if (following != Inst->getParent()->end()) {
+      auto *binary = llvh::dyn_cast<BinaryOperatorInst>(&*following);
+      if (binary && binary->getKind() == ValueKind::BinaryAndInstKind) {
+        Value *maskValue = nullptr;
+        if (binary->getLeftHandSide() == Inst)
+          maskValue = binary->getRightHandSide();
+        else if (binary->getRightHandSide() == Inst)
+          maskValue = binary->getLeftHandSide();
+        if (maskValue) {
+          if (auto *load = llvh::dyn_cast<LIRLoadConstInst>(maskValue))
+            maskValue = load->getSingleOperand();
+          auto *mask = llvh::dyn_cast<LiteralNumber>(maskValue);
+          if (mask && mask->isUInt8Representible()) {
+            BCFGen_->emitToU32AndImm(
+                dst, encodeValue(binary), src, mask->asUInt8());
+            fusedOperations_.insert(binary);
+            return;
+          }
+        }
+      }
+    }
+    BCFGen_->emitURshiftNImm(dst, src, 0);
+  } else {
+    BCFGen_->emitToUint32(dst, src);
+  }
 }
 
 void HBCISel::emitMovIfNeeded(param_t dest, param_t src) {
@@ -809,6 +1461,8 @@ void HBCISel::generateLoadStackInst(LoadStackInst *Inst, BasicBlock *next) {
   emitMovIfNeeded(dst, src);
 }
 void HBCISel::generateMovInst(MovInst *Inst, BasicBlock *next) {
+  if (bytecodeGenerationOptions_.optimizationEnabled && isRedundantMov(Inst))
+    return;
   auto dst = encodeValue(Inst);
   auto src = encodeValue(Inst->getSingleOperand());
   emitMovIfNeeded(dst, src);
@@ -856,6 +1510,8 @@ void HBCISel::generateUnaryOperatorInst(
       break;
     }
     case ValueKind::UnaryIncInstKind: { // ++
+      if (generateIncrementCompare(Inst, Inst->getSingleOperand(), nullptr, next))
+        return;
       BCFGen_->emitInc(resReg, opReg);
       break;
     }
@@ -922,16 +1578,40 @@ void HBCISel::generateBinaryOperatorInst(
       BCFGen_->emitGreaterEq(res, left, right);
       break;
     case ValueKind::BinaryLeftShiftInstKind: // <<  (<<=)
-      BCFGen_->emitLShift(res, left, right);
+      if (isBothNumber)
+        BCFGen_->emitLShiftN(res, left, right);
+      else
+        BCFGen_->emitLShift(res, left, right);
       break;
     case ValueKind::BinaryRightShiftInstKind: // >>  (>>=)
-      BCFGen_->emitRShift(res, left, right);
+      if (isBothNumber)
+        BCFGen_->emitRShiftN(res, left, right);
+      else
+        BCFGen_->emitRShift(res, left, right);
       break;
-    case ValueKind::BinaryUnsignedRightShiftInstKind: // >>> (>>>=)
-      BCFGen_->emitURshift(res, left, right);
+    case ValueKind::BinaryUnsignedRightShiftInstKind: { // >>> (>>>=)
+      Value *rightValue = Inst->getRightHandSide();
+      if (auto *constant = llvh::dyn_cast<LIRLoadConstInst>(rightValue))
+        rightValue = constant->getSingleOperand();
+      auto *amount = llvh::dyn_cast<LiteralNumber>(rightValue);
+      if (isBothNumber && amount && amount->isUInt8Representible() &&
+          amount->asUInt8() <= 31) {
+        if (hasUint32Origin(Inst->getLeftHandSide()))
+          BCFGen_->emitURshiftU32Imm(res, left, amount->asUInt8());
+        else
+          BCFGen_->emitURshiftNImm(res, left, amount->asUInt8());
+      } else if (isBothNumber) {
+        BCFGen_->emitURshiftN(res, left, right);
+      } else {
+        BCFGen_->emitURshift(res, left, right);
+      }
       break;
+    }
     case ValueKind::BinaryAddInstKind: // +   (+=)
       if (isBothNumber) {
+        if (generateIncrementCompare(
+                Inst, Inst->getLeftHandSide(), Inst->getRightHandSide(), next))
+          return;
         BCFGen_->emitAddN(res, left, right);
       } else {
         BCFGen_->emitAdd(res, left, right);
@@ -964,14 +1644,45 @@ void HBCISel::generateBinaryOperatorInst(
       BCFGen_->emitMod(res, left, right);
       break;
     case ValueKind::BinaryOrInstKind: // |   (|=)
-      BCFGen_->emitBitOr(res, left, right);
+      if (isBothNumber)
+        BCFGen_->emitBitOrN(res, left, right);
+      else
+        BCFGen_->emitBitOr(res, left, right);
       break;
     case ValueKind::BinaryXorInstKind: // ^   (^=)
-      BCFGen_->emitBitXor(res, left, right);
+      if (isBothNumber)
+        BCFGen_->emitBitXorN(res, left, right);
+      else
+        BCFGen_->emitBitXor(res, left, right);
       break;
-    case ValueKind::BinaryAndInstKind: // &   (^=)
-      BCFGen_->emitBitAnd(res, left, right);
+    case ValueKind::BinaryAndInstKind: { // &   (^=)
+      if (isBothNumber) {
+        auto constant = [](Value *value) {
+          if (auto *load = llvh::dyn_cast<LIRLoadConstInst>(value))
+            value = load->getSingleOperand();
+          return llvh::dyn_cast<LiteralNumber>(value);
+        };
+        auto *mask = constant(Inst->getRightHandSide());
+        auto input = left;
+        if (!mask || !mask->isUInt8Representible()) {
+          mask = constant(Inst->getLeftHandSide());
+          input = right;
+        }
+        if (mask && mask->isUInt8Representible()) {
+          auto *value = input == left ? Inst->getLeftHandSide()
+                                     : Inst->getRightHandSide();
+          if (hasUint32Origin(value))
+            BCFGen_->emitBitAndU32Imm(res, input, mask->asUInt8());
+          else
+            BCFGen_->emitBitAndNImm(res, input, mask->asUInt8());
+        } else {
+          BCFGen_->emitBitAndN(res, left, right);
+        }
+      } else {
+        BCFGen_->emitBitAnd(res, left, right);
+      }
       break;
+    }
     case ValueKind::BinaryInInstKind: // "in"
       BCFGen_->emitIsIn(res, left, right);
       break;
@@ -1230,23 +1941,32 @@ void HBCISel::generateLoadPropertyInst(
 
   if (auto *Lit = llvh::dyn_cast<LiteralString>(prop)) {
     auto id = BCFGen_->getIdentifierID(Lit);
+    constexpr bool emitKnownObjectReads = true;
+    if (emitKnownObjectReads && Inst->getObject()->getType().isObjectType()) {
+      BCFGen_->emitGetByIdObject(
+          resultReg,
+          objReg,
+          acquirePropertyReadCacheIndex(Lit->getValue(), readCacheTargetFor(Inst)),
+          id);
+      return;
+    }
     if (id > UINT16_MAX) {
       BCFGen_->emitGetByIdLong(
           resultReg,
           objReg,
-          acquirePropertyReadCacheIndex(Lit->getValue()),
+          acquirePropertyReadCacheIndex(Lit->getValue(), readCacheTargetFor(Inst)),
           id);
     } else if (id > UINT8_MAX) {
       BCFGen_->emitGetById(
           resultReg,
           objReg,
-          acquirePropertyReadCacheIndex(Lit->getValue()),
+          acquirePropertyReadCacheIndex(Lit->getValue(), readCacheTargetFor(Inst)),
           id);
     } else {
       BCFGen_->emitGetByIdShort(
           resultReg,
           objReg,
-          acquirePropertyReadCacheIndex(Lit->getValue()),
+          acquirePropertyReadCacheIndex(Lit->getValue(), readCacheTargetFor(Inst)),
           id);
     }
     return;
@@ -1259,7 +1979,17 @@ void HBCISel::generateLoadPropertyInst(
     return;
   }
 
+  if (generateCheckedRead(Inst, next))
+    return;
+  if (generateReadNumeric(Inst))
+    return;
   auto propReg = encodeValue(prop);
+  constexpr bool enableFloat64ReadHints = HERMES_HBC_EXTENDED_INSTRUCTIONS;
+  if (enableFloat64ReadHints && bytecodeGenerationOptions_.optimizationEnabled &&
+      F_->getContext().getAnnotations().hasNativeFloat64ReadHint(Inst->getLocation())) {
+    BCFGen_->emitGetFloat64ByVal(resultReg, objReg, propReg);
+    return;
+  }
   BCFGen_->emitGetByVal(resultReg, objReg, propReg);
 }
 void HBCISel::generateLoadOwnPrivateFieldInst(
@@ -1289,7 +2019,7 @@ void HBCISel::generateLoadPropertyWithReceiverInst(
         resultReg,
         objReg,
         acquirePropertyReadCacheIndex(
-            Lit->getValue(), PropCacheKind::WithReceiver),
+            Lit->getValue(), readCacheTargetFor(Inst), PropCacheKind::WithReceiver),
         receiverReg,
         id);
     return;
@@ -1372,9 +2102,11 @@ void HBCISel::generateAllocTypedObjectInst(
   }
 }
 void HBCISel::generateTrySetStaticShapeInst(
-    TrySetStaticShapeInst *,
+    TrySetStaticShapeInst *Inst,
     BasicBlock *) {
-  hermes_fatal("TrySetStaticShapeInst not supported in HBC backend");
+  BCFGen_->emitTrySetStaticShape(
+      encodeValue(Inst->getObject()),
+      BCFGen_->getBytecodeModuleGenerator().getStaticShapeID(Inst->getShape()->getData()));
 }
 void HBCISel::generateAllocArrayInst(AllocArrayInst *Inst, BasicBlock *next) {
   auto dstReg = encodeValue(Inst);
@@ -1568,6 +2300,34 @@ void HBCISel::generateResumeGeneratorInst(
 }
 
 void HBCISel::generateCondBranchInst(CondBranchInst *Inst, BasicBlock *next) {
+  if (auto *closure = llvh::dyn_cast<HasClosureTargetInst>(Inst->getCondition());
+      closure && canFuseClosureTargetBranch(closure, next)) {
+    auto loc = BCFGen_->emitJmpNotHasClosureTarget(
+        0, encodeValue(closure->getArgument()),
+        BCFGen_->getFunctionID(closure->getClosureTarget()));
+    registerLongJump(loc, Inst->getFalseDest());
+    return;
+  }
+  if (auto *shape = llvh::dyn_cast<HasStaticShapeInst>(Inst->getCondition());
+      shape && canFuseStaticShapeBranch(shape)) {
+    if (generateCheckedSlot(shape, Inst, next))
+      return;
+    auto objectReg = encodeValue(shape->getArgument());
+    auto shapeID = BCFGen_->getBytecodeModuleGenerator().getStaticShapeID(
+        shape->getShape()->getData());
+    auto *trueBlock = Inst->getTrueDest();
+    auto *falseBlock = Inst->getFalseDest();
+    bool invert = next == trueBlock;
+    if (invert)
+      std::swap(trueBlock, falseBlock);
+    auto loc = invert
+        ? BCFGen_->emitJmpNotHasStaticShapeLong(0, objectReg, shapeID)
+        : BCFGen_->emitJmpHasStaticShapeLong(0, objectReg, shapeID);
+    registerLongJump(loc, trueBlock);
+    if (next != falseBlock)
+      registerLongJump(BCFGen_->emitJmpLong(0), falseBlock);
+    return;
+  }
   auto condReg = encodeValue(Inst->getCondition());
 
   BasicBlock *trueBlock = Inst->getTrueDest();
@@ -1704,6 +2464,8 @@ void HBCISel::generateGetPNamesInst(GetPNamesInst *Inst, BasicBlock *next) {
 void HBCISel::generateHBCCmpBrTypeOfIsInst(
     HBCCmpBrTypeOfIsInst *Inst,
     BasicBlock *next) {
+  if (generateCheckedMath(Inst, next))
+    return;
   auto arg = encodeValue(Inst->getArgument());
   TypeOfIsTypes types = Inst->getTypes()->getData();
   BasicBlock *trueBlock = Inst->getTrueDest();
@@ -1809,6 +2571,13 @@ void HBCISel::generateHBCCallNInst(HBCCallNInst *Inst, BasicBlock *next) {
   auto output = encodeValue(Inst);
   auto function = encodeValue(Inst->getCallee());
   verifyCall(Inst);
+
+  if (auto kind = nativeSearchKindFor(Inst)) {
+    BCFGen_->emitCallSearchN(
+        output, function, encodeValue(Inst->getArgument(0)),
+        encodeValue(Inst->getArgument(1)), static_cast<uint8_t>(*kind));
+    return;
+  }
 
   static_assert(
       HBCCallNInst::kMinArgs == 1 && HBCCallNInst::kMaxArgs == 4,
@@ -2125,7 +2894,8 @@ void HBCISel::generateGetConstructedObjectInst(
 void HBCISel::generateLIRSpillMovInst(LIRSpillMovInst *Inst, BasicBlock *next) {
   auto dst = encodeValue(Inst);
   auto src = encodeValue(Inst->getValue());
-  emitMovIfNeeded(dst, src);
+  if (!haveSameValueAt(Inst, dst, src, true))
+    emitMovIfNeeded(dst, src);
 }
 void HBCISel::generateUnreachableInst(
     hermes::UnreachableInst *Inst,
@@ -2267,8 +3037,8 @@ void HBCISel::generateLoadParentNoTrapsInst(
   BCFGen_->emitLoadParentNoTraps(resultReg, objReg);
 }
 
-void HBCISel::generateLoadParentInst(LoadParentInst *, BasicBlock *) {
-  hermes_fatal("LoadParentInst should have been eliminated before HBC lowering");
+void HBCISel::generateLoadParentInst(LoadParentInst *Inst, BasicBlock *) {
+  BCFGen_->emitLoadParentNoTraps(encodeValue(Inst), encodeValue(Inst->getObject()));
 }
 
 void HBCISel::generatePrLoadInst(PrLoadInst *inst, BasicBlock *) {
@@ -2283,6 +3053,11 @@ void HBCISel::generatePrLoadInst(PrLoadInst *inst, BasicBlock *) {
 void HBCISel::generatePrStoreInst(PrStoreInst *Inst, BasicBlock *) {
   auto valueReg = encodeValue(Inst->getOperand(PrStoreInst::StoredValueIdx));
   auto objReg = encodeValue(Inst->getObject());
+  if (Inst->getTargetFunc() ||
+      !Inst->getStoredValue()->getType().isSubsetOf(Inst->getExpectedType())) {
+    BCFGen_->emitPutOwnBySlotIdxChecked(objReg, valueReg, Inst->getPropIndex());
+    return;
+  }
   if (Inst->getPropIndex() <= UINT8_MAX) {
     BCFGen_->emitPutOwnBySlotIdx(objReg, valueReg, Inst->getPropIndex());
   } else {
@@ -2373,12 +3148,14 @@ void HBCISel::generateHBCFCompareBranchInst(
   loc = BCFGen_->emitJmpLong(0);
   registerLongJump(loc, falseBlock);
 }
-void HBCISel::generateFBinaryMathInst(FBinaryMathInst *Inst, BasicBlock *) {
+void HBCISel::generateFBinaryMathInst(FBinaryMathInst *Inst, BasicBlock *next) {
   auto left = encodeValue(Inst->getLeft());
   auto right = encodeValue(Inst->getRight());
   auto res = encodeValue(Inst);
   switch (Inst->getKind()) {
     case ValueKind::FAddInstKind:
+      if (generateIncrementCompare(Inst, Inst->getLeft(), Inst->getRight(), next))
+        return;
       BCFGen_->emitAddN(res, left, right);
       break;
     case ValueKind::FSubtractInstKind:
@@ -2479,13 +3256,21 @@ void HBCISel::generateUnionNarrowTrustedInst(
   auto src = encodeValue(Inst->getSingleOperand());
   emitMovIfNeeded(dst, src);
 }
-void HBCISel::generateHasStaticShapeInst(HasStaticShapeInst *, BasicBlock *) {
-  hermes_fatal("HasStaticShapeInst not supported in HBC backend");
+void HBCISel::generateHasStaticShapeInst(HasStaticShapeInst *Inst, BasicBlock *) {
+  if (canFuseStaticShapeBranch(Inst))
+    return;
+  BCFGen_->emitHasStaticShape(
+      encodeValue(Inst), encodeValue(Inst->getArgument()),
+      BCFGen_->getBytecodeModuleGenerator().getStaticShapeID(Inst->getShape()->getData()));
 }
 void HBCISel::generateHasClosureTargetInst(
-    HasClosureTargetInst *,
-    BasicBlock *) {
-  hermes_fatal("HasClosureTargetInst not supported in HBC backend");
+    HasClosureTargetInst *Inst,
+    BasicBlock *next) {
+  if (canFuseClosureTargetBranch(Inst, next))
+    return;
+  BCFGen_->emitHasClosureTarget(
+      encodeValue(Inst), encodeValue(Inst->getArgument()),
+      BCFGen_->getFunctionID(Inst->getClosureTarget()));
 }
 void HBCISel::generateCreateArgumentsLooseInst(
     CreateArgumentsLooseInst *,
@@ -2498,7 +3283,10 @@ void HBCISel::generateCreateArgumentsStrictInst(
   hermes_fatal("CreateArgumentsStrictInst not supported.");
 }
 void HBCISel::generateStringConcatInst(StringConcatInst *inst, BasicBlock *) {
-  hermes_fatal("StringConcatInst should be lowered.");
+  assert(inst->getNumOperands() == 3 && "other string concatenations must be lowered");
+  BCFGen_->emitAddS3(
+      encodeValue(inst), encodeValue(inst->getOperand(0)),
+      encodeValue(inst->getOperand(1)), encodeValue(inst->getOperand(2)));
 }
 void HBCISel::generateHBCStringConcatInst(
     HBCStringConcatInst *inst,
@@ -2556,6 +3344,8 @@ void HBCISel::generateBB(BasicBlock *BB, BasicBlock *next) {
 }
 
 void HBCISel::generateInst(Instruction *ii, BasicBlock *next) {
+  if (fusedOperations_.count(ii))
+    return;
   LLVM_DEBUG(
       llvh::dbgs() << "Generating the instruction " << ii->getName() << "\n");
 
@@ -2607,6 +3397,61 @@ void HBCISel::run() {
   /// The order of the blocks is reverse-post-order, which is a simply
   /// topological sort.
   llvh::SmallVector<BasicBlock *, 16> order(PO.rbegin(), PO.rend());
+
+  // Keep a speculative guard's sole-entry successful continuation adjacent.
+  // In particular, failure-edge PHI copies belong off the hot fallthrough.
+  if (bytecodeGenerationOptions_.optimizationEnabled) {
+    for (auto *block : order) {
+      auto *term = block->getTerminator();
+      if (auto *guard = llvh::dyn_cast<HBCCmpBrTypeOfIsInst>(term)) {
+        auto number = TypeOfIsTypes().withNumber(true);
+        auto types = guard->getTypes()->getData();
+        if (guard->getAnnotationId() >= 0 &&
+            (types == number || types == number.invert())) {
+          auto *fast = types == number ? guard->getTrueDest() : guard->getFalseDest();
+          if (fast != block && pred_count(fast) == 1)
+            checkedSuccessors_[block] = fast;
+        }
+        generateCheckedMath(guard, nullptr, false);
+      } else if (auto *branch = llvh::dyn_cast<CondBranchInst>(term)) {
+        auto *guard = llvh::dyn_cast<HasStaticShapeInst>(branch->getCondition());
+        auto *closure = llvh::dyn_cast<HasClosureTargetInst>(branch->getCondition());
+        if (((guard && guard->getAnnotationId() >= 0) ||
+             (closure && closure->getAnnotationId() >= 0)) &&
+            branch->getTrueDest() != block && pred_count(branch->getTrueDest()) == 1)
+          checkedSuccessors_[block] = branch->getTrueDest();
+        if (guard && canFuseStaticShapeBranch(guard))
+          generateCheckedSlot(guard, branch, nullptr, false);
+      }
+    }
+    DenseMap<BasicBlock *, BasicBlock *> originalFallthrough;
+    for (size_t i = 0; i + 1 < order.size(); ++i)
+      for (auto *succ : successors(order[i]))
+        if (succ == order[i + 1])
+          originalFallthrough[order[i]] = succ;
+    llvh::SmallVector<BasicBlock *, 16> preferred;
+    llvh::SmallPtrSet<BasicBlock *, 16> placed;
+    for (auto *block : order) {
+      bool successfulTrace = false;
+      while (block && placed.insert(block).second) {
+        preferred.push_back(block);
+        if (auto *fast = checkedSuccessors_.lookup(block)) {
+          successfulTrace = true;
+          block = fast;
+        } else if (!successfulTrace) {
+          break;
+        } else if (auto *branch =
+                       llvh::dyn_cast<BranchInst>(block->getTerminator())) {
+          block = branch->getBranchDest();
+        } else {
+          // Preserve subsequent conditional fallthroughs as well, so removing
+          // the slot block's jump does not merely add a jump one block later.
+          block = originalFallthrough.lookup(block);
+        }
+      }
+    }
+    order = std::move(preferred);
+  }
 
   // If we are compiling with debugger or otherwise need async break checks,
   // decide which blocks need runtime async break checks: blocks with backwards
@@ -2674,10 +3519,12 @@ uint8_t HBCISel::acquirePrivateNameCacheIndex(
 
 uint8_t HBCISel::acquirePropertyReadCacheIndex(
     Identifier prop,
+    Function *target,
     PropCacheKind k) {
   const bool reuse = F_->getContext().getOptimizationSettings().reusePropCache;
+  auto key = std::make_pair(prop, std::make_pair((int)k, target));
   if (reuse) {
-    auto iter = propertyReadCacheIndexForId_.find({prop, (int)k});
+    auto iter = propertyReadCacheIndexForId_.find(key);
     if (iter != propertyReadCacheIndexForId_.end()) {
       ++NumCachedNodes;
       return iter->second;
@@ -2693,7 +3540,7 @@ uint8_t HBCISel::acquirePropertyReadCacheIndex(
   ++NumCacheSlots;
   int8_t idx = nextPropertyReadCacheIndex_++;
   if (reuse) {
-    propertyReadCacheIndexForId_[{prop, (int)k}] = idx;
+    propertyReadCacheIndexForId_[key] = idx;
   }
   return idx;
 }

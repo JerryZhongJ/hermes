@@ -11,6 +11,7 @@
 #include "hermes/Support/PerfSection.h"
 #include "hermes/VM/ArrayStorage.h"
 #include "hermes/VM/CodeBlock.h"
+#include "hermes/VM/Callable.h"
 #include "hermes/VM/Domain.h"
 #include "hermes/VM/HiddenClass.h"
 #include "hermes/VM/ModuleExportsCache.h"
@@ -20,6 +21,8 @@
 #include "hermes/VM/StringPrimitive.h"
 #include "hermes/VM/StringPrimitiveValueDenseMapInfo-inline.h"
 #include "hermes/VM/WeakRoot-inline.h"
+
+#include <sstream>
 
 namespace hermes {
 namespace vm {
@@ -332,6 +335,88 @@ OptValue<uint32_t> RuntimeModule::allocateAddCacheEntry() {
   return llvh::None;
 }
 
+RuntimeModule::StaticShape &RuntimeModule::getStaticShape(uint32_t descriptionID) {
+  if (staticShapeClasses_.size() < bcProvider_->getStringCount())
+    staticShapeClasses_.resize(bcProvider_->getStringCount());
+  auto inserted = staticShapes_.try_emplace(descriptionID);
+  auto &shape = inserted.first->second;
+  if (inserted.second) {
+    std::istringstream record(bcProvider_->getStringRefFromID(descriptionID).str());
+    record.ignore(5); // "SHS1 "
+    record >> shape.typed;
+    StaticShapeProperty prop;
+    while (record >> prop.nameID >> prop.type >> prop.flags >> prop.targetFunction)
+      shape.properties.push_back(prop);
+  }
+  return shape;
+}
+
+bool RuntimeModule::hasClosureTarget(HermesValue value, uint32_t functionID) const {
+  auto *function = dyn_vmcast_or_null<JSFunction>(value);
+  return function && function->getRuntimeModule() == this &&
+      function->getCodeBlock()->getFunctionID() == functionID;
+}
+
+ExecutionStatus RuntimeModule::trySetStaticShape(
+    Handle<> value,
+    uint32_t descriptionID) {
+  if (!value->isObject())
+    return ExecutionStatus::RETURNED;
+  auto object = Handle<JSObject>::vmcast(value);
+  // These descriptors describe ordinary own named slots. Exotic/lazy objects
+  // can have additional own properties that are absent from their class map.
+  if (object->getKind() != CellKind::JSObjectKind || object->isLazy() ||
+      object->isProxyObject() || !object->getParent(runtime_))
+    return ExecutionStatus::RETURNED;
+
+  auto &shape = getStaticShape(descriptionID);
+  MutableHandle<HiddenClass> targetClass{
+      runtime_, staticShapeClasses_[descriptionID].get(runtime_, runtime_.getHeap())};
+  if (!targetClass) {
+    targetClass = HiddenClass::createTypedRoot(runtime_);
+    for (const auto &prop : shape.properties) {
+      PropertyFlags flags;
+      flags.writable = prop.flags & 1;
+      flags.enumerable = (prop.flags >> 1) & 1;
+      flags.configurable = (prop.flags >> 2) & 1;
+      flags.accessor = (prop.flags >> 3) & 1;
+      if (flags.accessor)
+        flags.writable = 0;
+      if (shape.typed)
+        flags.setPropertyType(static_cast<PropertyTypeCode>(prop.type));
+      auto next = HiddenClass::addProperty(
+          targetClass, runtime_, getSymbolIDMustExist(prop.nameID), flags);
+      if (next == ExecutionStatus::EXCEPTION)
+        return ExecutionStatus::EXCEPTION;
+      targetClass = *next->first;
+    }
+    staticShapeClasses_[descriptionID].set(runtime_, targetClass.get());
+  }
+  auto sourceClass = runtime_.makeHandle(object->getClass(runtime_));
+  if (sourceClass.get() == targetClass.get())
+    return ExecutionStatus::RETURNED;
+  if (shape.compatibleSourceClass.get(runtime_, runtime_.getHeap()) !=
+      sourceClass.get()) {
+    if (!JSObject::areClassesStructurallyCompatible(sourceClass, runtime_, targetClass))
+      return ExecutionStatus::RETURNED;
+    shape.compatibleSourceClass.set(runtime_, sourceClass.get());
+  }
+  for (size_t slot = 0; shape.typed && slot < shape.properties.size(); ++slot) {
+    const auto &prop = shape.properties[slot];
+    HermesValue actual = JSObject::getNamedSlotValueUnsafe(object.get(), runtime_, slot)
+                             .unboxToHV(runtime_);
+    if (prop.targetFunction) {
+      if (!hasClosureTarget(actual, prop.targetFunction - 1))
+        return ExecutionStatus::RETURNED;
+    } else if (shape.typed &&
+               !typedPropertyValueMatches(static_cast<PropertyTypeCode>(prop.type), actual, actual)) {
+      return ExecutionStatus::RETURNED;
+    }
+  }
+  JSObject::setClassForStaticShape(object, runtime_, targetClass.get());
+  return ExecutionStatus::RETURNED;
+}
+
 void RuntimeModule::markRoots(RootAcceptor &acceptor, bool markLongLived) {
   for (auto &it : templateMap_) {
     acceptor.acceptPtr(it.second);
@@ -366,6 +451,10 @@ void RuntimeModule::markWeakRoots(
     }
     for (auto &entry : objectLiteralHiddenClasses_) {
       acceptor.acceptWeak(entry);
+    }
+    for (auto &entry : staticShapes_) {
+      acceptor.acceptWeak(staticShapeClasses_[entry.first]);
+      acceptor.acceptWeak(entry.second.compatibleSourceClass);
     }
   }
 

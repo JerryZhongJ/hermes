@@ -159,6 +159,18 @@ class RuntimeModule final : public llvh::ilist_node<RuntimeModule> {
   TransparentConservativeVector<WeakRoot<HiddenClass>>
       objectLiteralHiddenClasses_;
 
+  struct StaticShapeProperty {
+    unsigned nameID, type, flags, targetFunction;
+  };
+  struct StaticShape {
+    bool typed = false;
+    std::vector<StaticShapeProperty> properties;
+    WeakRoot<HiddenClass> compatibleSourceClass;
+  };
+  llvh::DenseMap<uint32_t, StaticShape> staticShapes_;
+  TransparentConservativeVector<WeakRoot<HiddenClass>> staticShapeClasses_;
+  StaticShape &getStaticShape(uint32_t descriptionID);
+
   /// Vector of AddPropertyCacheEntry, where each element is lazily allocated
   /// whenever a CodeBlock needs a new entry.
   /// Stored in a central location here for easier marking of roots.
@@ -258,6 +270,15 @@ class RuntimeModule final : public llvh::ilist_node<RuntimeModule> {
   /// Gets the SymbolID and looks it up in the runtime's identifier table.
   /// \return the StringPrimitive for a string by string index.
   StringPrimitive *getStringPrimFromStringIDMayAllocate(StringID stringID);
+
+  ExecutionStatus trySetStaticShape(Handle<> value, uint32_t descriptionID);
+  CompressedPointer getStaticShapeClass(uint32_t descriptionID) const {
+    // Equality checks do not promote the weak reference to a strong one.
+    return descriptionID < staticShapeClasses_.size()
+        ? staticShapeClasses_[descriptionID].getNoBarrierUnsafe()
+        : CompressedPointer{nullptr};
+  }
+  bool hasClosureTarget(HermesValue value, uint32_t functionID) const;
 
   /// \return the UTF-8 encoded string represented by stringID.
   /// Does no JS heap allocation.

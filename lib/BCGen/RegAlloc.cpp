@@ -15,6 +15,7 @@
 #include "hermes/Support/PerfSection.h"
 #include "hermes/Utils/Dumper.h"
 
+#include "llvh/ADT/SmallPtrSet.h"
 #include "llvh/Support/Debug.h"
 #include "llvh/Support/raw_ostream.h"
 
@@ -80,12 +81,27 @@ RegClass RegisterAllocator::getRegClass(Instruction *inst) {
   // start of the function.
   if (hasTry_)
     return RegClass::Other;
+  auto merged = coalescedRegClass_.find(inst);
+  if (merged != coalescedRegClass_.end())
+    return merged->second;
   Type t = inst->getType();
   if (t.isNumberType())
     return RegClass::Number;
   if (t.isNonPtr())
     return RegClass::NonPtr;
   return RegClass::Other;
+}
+
+void RegisterAllocator::mergeIntervalClass(
+    Instruction *src,
+    Instruction *dest) {
+  auto left = getRegClass(src);
+  auto right = getRegClass(dest);
+  auto merged = left == right ? left
+      : (left == RegClass::Other || right == RegClass::Other)
+      ? RegClass::Other : RegClass::NonPtr;
+  coalescedRegClass_.erase(src);
+  coalescedRegClass_[dest] = merged;
 }
 
 bool RegisterFile::isUsed(Register r) {
@@ -461,6 +477,8 @@ bool RegisterAllocator::isManuallyAllocatedInterval(Instruction *I) {
 void RegisterAllocator::coalesce(
     DenseMap<Instruction *, Instruction *> &map,
     ArrayRef<BasicBlock *> order) {
+  // A PHI interval may contain different values on different incoming edges.
+  llvh::SmallPtrSet<Instruction *, 16> phiIntervals;
   // Merge all PHI nodes into a single interval. This part is required for
   // correctness because it bounds the MOV and the PHIs into a single interval.
   for (BasicBlock *BB : order) {
@@ -469,6 +487,7 @@ void RegisterAllocator::coalesce(
       if (!P)
         continue;
 
+      phiIntervals.insert(P);
       unsigned phiNum = getInstructionNumber(P);
       for (unsigned i = 0, e = P->getNumEntries(); i < e; ++i) {
         auto *mov = cast<MovInst>(P->getEntry(i).first);
@@ -485,6 +504,7 @@ void RegisterAllocator::coalesce(
         instructionInterval_[phiNum].add(instructionInterval_[idx]);
 
         // Record the fact that the mov should use the same register as the phi.
+        mergeIntervalClass(mov, P);
         map[mov] = P;
       }
     }
@@ -521,9 +541,10 @@ void RegisterAllocator::coalesce(
   // long interval. This phase is optional.
   for (BasicBlock *BB : order) {
     for (Instruction &I : *BB) {
-      auto *mov = llvh::dyn_cast<MovInst>(&I);
-      if (!mov)
+      if (!llvh::isa<MovInst>(&I) &&
+          !llvh::isa<UnionNarrowTrustedInst>(&I))
         continue;
+      auto *mov = static_cast<SingleOperandInst *>(&I);
 
       auto *op = llvh::dyn_cast<Instruction>(mov->getSingleOperand());
       if (!op)
@@ -542,7 +563,11 @@ void RegisterAllocator::coalesce(
       // Don't handle instructions with target specific lowering because this
       // means that we won't release them (and call the target specific hook)
       // until the whole register is freed.
-      if (isManuallyAllocatedInterval(op))
+      // An identity narrowing does not delay a lowering hook when its
+      // producer has none. Calls using the value still own their intervals.
+      if (isManuallyAllocatedInterval(op) &&
+          !(llvh::isa<UnionNarrowTrustedInst>(mov) &&
+            !hasTargetSpecificLowering(op)))
         continue;
 
       // If the mov is already merged into another interval then find the
@@ -551,12 +576,19 @@ void RegisterAllocator::coalesce(
         dest = map[dest];
       }
 
+      // Identity copies keep the same bits. The merged root must retain every
+      // member's GC class, including raw values used after a failed guard.
       unsigned destIdx = getInstructionNumber(dest);
       unsigned opIdx = getInstructionNumber(op);
       Interval &destIvl = instructionInterval_[destIdx];
       Interval &opIvl = instructionInterval_[opIdx];
 
-      if (destIvl.intersects(opIvl))
+      // A fresh identity copy and an interval containing no PHI values keep
+      // identical bits even while both are live. Preserve the ordinary
+      // interference check for every interval containing a PHI assignment.
+      bool sameValue = dest == mov && !phiIntervals.count(op) &&
+          !phiIntervals.count(dest);
+      if (destIvl.intersects(opIvl) && !sameValue)
         continue;
 
       LLVM_DEBUG(
@@ -573,6 +605,9 @@ void RegisterAllocator::coalesce(
       }
 
       instructionInterval_[destIdx].add(opIvl);
+      if (phiIntervals.erase(op))
+        phiIntervals.insert(dest);
+      mergeIntervalClass(op, dest);
       map[op] = dest;
     }
   }

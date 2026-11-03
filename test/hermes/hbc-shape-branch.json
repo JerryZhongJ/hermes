@@ -1,0 +1,58 @@
+{
+  "static shapes": {
+    "Box": {
+      "properties": [
+        {
+          "name": "x",
+          "type": "number"
+        }
+      ]
+    }
+  },
+  "shape bindings": [
+    {
+      "target range": {
+        "file": "hbc-shape-branch.js",
+        "start": {
+          "line": 5,
+          "column": 27
+        },
+        "end": {
+          "line": 5,
+          "column": 33
+        }
+      },
+      "shape": "Box"
+    }
+  ],
+  "shape guards": [
+    {
+      "target range": {
+        "file": "hbc-shape-branch.js",
+        "start": {
+          "line": 7,
+          "column": 19
+        },
+        "end": {
+          "line": 7,
+          "column": 20
+        }
+      },
+      "shape": "Box"
+    },
+    {
+      "target range": {
+        "file": "hbc-shape-branch.js",
+        "start": {
+          "line": 43,
+          "column": 20
+        },
+        "end": {
+          "line": 43,
+          "column": 21
+        }
+      },
+      "shape": "Box"
+    }
+  ]
+}

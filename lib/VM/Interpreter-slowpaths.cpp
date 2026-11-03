@@ -238,7 +238,7 @@ ExecutionStatus Interpreter::defineOwnByIdSlowPath(
       JSObject::tryGetOwnNamedDescriptorFast(obj, runtime, id, desc);
   if (LLVM_LIKELY(hasOwnProp.hasValue() && hasOwnProp.getValue()) &&
       !desc.flags.accessor && desc.flags.writable &&
-      !desc.flags.internalSetter) {
+      !desc.flags.internalSetter && !obj->getClass(runtime)->isTyped()) {
     // We can only cache if this is not a dictionary and we have an
     // enabled cache index.
     HiddenClass *clazz = vmcast<HiddenClass>(clazzPtr.getNonNull(runtime));
@@ -759,6 +759,28 @@ ExecutionStatus Interpreter::caseGetByVal(
   return ExecutionStatus::RETURNED;
 }
 
+ExecutionStatus Interpreter::caseGetByValNOrJump(
+    Runtime &runtime,
+    PinnedHermesValue *frameRegs,
+    const Inst *ip) {
+  CallResult<PseudoHandle<HermesValue>> resPH{ExecutionStatus::EXCEPTION};
+  if (LLVM_LIKELY(O4REG(GetByValNOrJump).isObject())) {
+    resPH = JSObject::getComputed_RJS(
+        Handle<JSObject>::vmcast(&O4REG(GetByValNOrJump)),
+        runtime,
+        Handle<>(&O5REG(GetByValNOrJump)));
+  } else {
+    resPH = Interpreter::getByValTransient_RJS(
+        runtime,
+        Handle<>(&O4REG(GetByValNOrJump)),
+        Handle<>(&O5REG(GetByValNOrJump)));
+  }
+  if (LLVM_UNLIKELY(resPH == ExecutionStatus::EXCEPTION))
+    return ExecutionStatus::EXCEPTION;
+  O3REG(GetByValNOrJump) = resPH->get();
+  return ExecutionStatus::RETURNED;
+}
+
 ExecutionStatus Interpreter::caseGetByValWithReceiver(
     Runtime &runtime,
     PinnedHermesValue *frameRegs,
@@ -980,6 +1002,17 @@ ExecutionStatus Interpreter::implCallBuiltin(
     uint32_t op3) {
   const Inst *ip = runtime.getCurrentIP();
   uint8_t methodIndex = ip->iCallBuiltin.op2;
+  constexpr bool enableBuiltinMathNumberFast = true;
+  if (enableBuiltinMathNumberFast &&
+      ip->opCode == inst::OpCode::CallBuiltin && op3 >= 2) {
+    StackFramePtr arguments{runtime.getStackPointer()};
+    auto fast = tryFastMathNumberUnary(
+        runtime, methodIndex, arguments.getArgRefUnsafe(0));
+    if (fast) {
+      O1REG(CallBuiltin) = fast.getValue();
+      return ExecutionStatus::RETURNED;
+    }
+  }
   Callable *callable = runtime.getBuiltinCallable(methodIndex);
   assert(
       isNativeBuiltin(methodIndex) &&
@@ -1767,10 +1800,8 @@ ExecutionStatus Interpreter::putByIdSlowPath_RJS(
     return ExecutionStatus::RETURNED;
   }
 
-  auto shv = SmallHermesValue::encodeHermesValue(*value, runtime);
   auto *obj = vmcast<JSObject>(*base);
   auto *cacheEntry = curCodeBlock->getWriteCacheEntry(cacheIdx);
-  CompressedPointer clazzPtr{obj->getClassGCPtr()};
 
   NamedPropertyDescriptor desc;
   OptValue<bool> hasOwnProp =
@@ -1779,6 +1810,17 @@ ExecutionStatus Interpreter::putByIdSlowPath_RJS(
       !desc.flags.accessor && desc.flags.writable &&
       !desc.flags.internalSetter) {
     ++NumPutByIdFastPaths;
+
+    if (obj->getClass(runtime)->isTyped()) {
+      JSObject::checkTypedPropertyStore(
+          Handle<JSObject>::vmcast(base), runtime, id, llvh::None, desc,
+          Handle<>(value));
+    }
+    // A mismatching value changes the class and can allocate. Cache the
+    // resulting class, and reload the rooted operands before writing.
+    auto shv = SmallHermesValue::encodeHermesValue(*value, runtime);
+    obj = vmcast<JSObject>(*base);
+    CompressedPointer clazzPtr{obj->getClassGCPtr()};
 
     // cacheIdx == 0 indicates no caching so don't update the cache in
     // those cases.

@@ -10,6 +10,7 @@
 
 #include "hermes/Parser/PreParser.h"
 #include "hermes/Support/SourceErrorManager.h"
+#include "hermes/Support/NativeSearch.h"
 #include "hermes/Support/StaticShapePropertyFlags.h"
 
 #include "llvh/ADT/DenseMap.h"
@@ -171,6 +172,15 @@ class Annotations {
   /// per-category JSON array index, which could collide across categories.
   unsigned nextAnnotationId_ = 0;
 
+  struct NativeSearchHint {
+    llvh::SMRange range;
+    NativeSearchKind kind;
+  };
+  /// Backend hints do not allocate trusted-guard annotation ids.
+  llvh::SmallVector<NativeSearchHint, 4> nativeSearchHints_;
+  llvh::SmallVector<llvh::SMRange, 4> nativeFloat64ReadHints_;
+  llvh::SmallVector<llvh::SMRange, 4> nativeNumericReadHints_;
+
   /// Per-annotation descriptors, indexed by globally-unique id.
   std::vector<AnnotationDescriptor> annotationDescriptors_;
 
@@ -181,6 +191,15 @@ class Annotations {
  public:
   /// Load type guards, shape guards, and shape bindings from a JSON file.
   bool loadFromFile(llvh::StringRef jsonPath, SourceErrorManager &sm);
+
+  /// Select an advisory search call containing this source location.
+  llvh::Optional<NativeSearchKind> getNativeSearchHint(llvh::SMLoc loc) const;
+
+  /// Advisory selection only; adds no trusted Number or object proof.
+  bool hasNativeFloat64ReadHint(llvh::SMLoc loc) const;
+
+  /// Number-element advice selects fused operations, never a Float64 layout.
+  bool hasNativeNumericReadHint(llvh::SMLoc loc) const;
 
   /// Query the type guard for a given source range.
   llvh::Optional<TypeGuardEntry> getTypeGuard(llvh::SMRange range) const;

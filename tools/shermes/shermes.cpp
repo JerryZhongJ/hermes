@@ -324,6 +324,14 @@ static cl::opt<bool> InstrumentStoreProperty(
     cl::init(false),
     cl::cat(CompilerCategory));
 
+static cl::opt<bool> InstrumentCallGraph(
+    "instrument-call-graph",
+    cl::desc(
+        "Record dynamic SH call edges and instruction sites as JSONL on exit "
+        "(SH_CALL_GRAPH selects the output file). Disables inlining"),
+    cl::init(false),
+    cl::cat(CompilerCategory));
+
 cl::opt<bool> DumpBetweenPasses(
     "Xdump-between-passes",
     cl::init(false),
@@ -648,15 +656,14 @@ std::shared_ptr<Context> createContext() {
 
   OptimizationSettings optimizationOpts;
 
-  // --instrument-function-calls counts each function's entry. Inlining would
-  // delete the inlined functions' standalone entries, making their counts
-  // silently disappear and the instrumentation incomplete. So force inlining
-  // off when call instrumentation is on.
+  // Function-entry and call-graph instrumentation require standalone function
+  // entries. Force inlining off so source functions and calls remain visible.
   optimizationOpts.inlining = cli::OptimizationLevel != OptLevel::O0 &&
-      cli::Inline && !cli::InstrumentFunctionCalls;
+      cli::Inline && !cli::InstrumentFunctionCalls && !cli::InstrumentCallGraph;
   optimizationOpts.inlineMaxSize = cli::InlineMaxSize;
 
   optimizationOpts.reusePropCache = cli::ReusePropCache;
+  optimizationOpts.nativeBuiltinFusions = true;
 
   // Auto enable static builtins in typed mode.
   if (cli::Typed && cli::StaticBuiltins != StaticBuiltinSetting::ForceOff)
@@ -1088,6 +1095,7 @@ bool compileFromCommandLineOptions() {
       genOptions.instrumentGuardDetailIDs.end());
   genOptions.instrumentFunctionCalls = cli::InstrumentFunctionCalls;
   genOptions.instrumentStoreProperty = cli::InstrumentStoreProperty;
+  genOptions.instrumentCallGraph = cli::InstrumentCallGraph;
 
   genOptions.emitSourceLocations =
       cli::DumpSourceLocation != LocationDumpMode::None;

@@ -87,6 +87,12 @@ struct OptimizationSettings {
   /// for instrumentation/verification of the speculative guards).
   bool removeUselessSpeculativeGuards{true};
 
+  /// The HBC backend can consume proven numeric bitwise operands directly.
+  bool numericBitwiseOps{false};
+
+  /// C/AOT-only builtin fusion; the HBC pipeline has its own lowering rules.
+  bool nativeBuiltinFusions{false};
+
   /// Whether to use a more complicated condition to prevent recursive inlining
   /// (which will prevent unbounded code growth in "opt-to-fixed-point"
   /// compilations).

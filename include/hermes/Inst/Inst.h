@@ -16,8 +16,16 @@ namespace inst {
 enum class OpCode : uint8_t {
 #define DEFINE_OPCODE(name) name,
 #include "hermes/BCGen/HBC/BytecodeList.def"
-  _last
 };
+
+// Keep opcode encoding one byte while allowing all 256 byte values. The count
+// itself cannot be an enumerator in an enum whose underlying type is uint8_t.
+constexpr uint16_t kNumOpcodes = 0
+#define DEFINE_OPCODE(name) +1
+#include "hermes/BCGen/HBC/BytecodeList.def"
+    ;
+static_assert(kNumOpcodes <= 256, "opcode encoding exceeds one byte");
+static_assert(sizeof(OpCode) == 1, "opcode encoding must remain one byte");
 
 // Define all instructions.
 #define DEFINE_OPERAND_TYPE(name, type) typedef type Operand##name;

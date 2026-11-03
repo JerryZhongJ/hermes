@@ -12,7 +12,11 @@
 #include <hermes/Support/SHA1.h>
 #include <hermes/SynthTrace.h>
 
+#if __has_include(<jsi/hermes-interfaces.h>)
 #include <jsi/hermes-interfaces.h>
+#else
+#include <jsi/hermes.h>
+#endif
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 #include <llvh/Support/MemoryBuffer.h>

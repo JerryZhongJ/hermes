@@ -204,6 +204,16 @@ bool RemoveUselessSpeculativeGuards::runOnModule(Module *M) {
       // consumer was DCE'd. Removing it would make the inline unconditional.
       if (HTS->isPinned())
         continue;
+      // A field-type fold may have consumed the shape proof before its
+      // PrLoad disappeared. Keep a check that still selects a fallback.
+      bool trivialDecision = true;
+      for (Instruction *user : HTS->getUsers()) {
+        auto *branch = llvh::dyn_cast<CondBranchInst>(user);
+        trivialDecision &= branch &&
+            branch->getTrueDest() == branch->getFalseDest();
+      }
+      if (!trivialDecision)
+        continue;
       if (hasGuardDependentConsumer(
               HTS->getArgument(),
               HTS,
@@ -234,6 +244,11 @@ bool RemoveUselessSpeculativeGuards::runOnModule(Module *M) {
       // Only the pure-number case is handled; compare TypeOfIsTypes directly.
       if (TOI->getTypes()->getData() != TypeOfIsTypes().withNumber(true))
         continue;
+      // Refinement may already have folded source checks or default values.
+      // No remaining numeric consumer does not undo those transformations.
+      // Only the operand's own proven type makes this check redundant.
+      if (!TOI->getArgument()->getType().isNumberType())
+        continue;
       // The check must be pure guard machinery. If it is shared with the
       // source's own typeof check, folding it to true would miscompile the
       // original branch when the guard fails at runtime.
@@ -243,8 +258,10 @@ bool RemoveUselessSpeculativeGuards::runOnModule(Module *M) {
       if (hasGuardDependentConsumer(
               TOI->getArgument(),
               TOI,
-              [guardType](Instruction *I) {
-                return isTypeGuardConsumer(I, guardType);
+              [guardType, M](Instruction *I) {
+                return isTypeGuardConsumer(I, guardType) ||
+                    (M->getContext().getOptimizationSettings().numericBitwiseOps &&
+                     isNumericBitwiseConsumer(I));
               },
               /*followStack=*/true))
         continue;

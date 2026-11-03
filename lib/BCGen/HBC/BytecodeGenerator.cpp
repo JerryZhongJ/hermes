@@ -20,6 +20,7 @@
 #include "hermes/IR/Analysis.h"
 
 #include <variant>
+#include <sstream>
 
 #define DEBUG_TYPE "hbc-bytecode-generator"
 
@@ -364,6 +365,11 @@ void BytecodeModuleGenerator::collectStrings() {
           auto *op = I.getOperand(i);
           if (auto *str = llvh::dyn_cast<LiteralString>(op)) {
             strings.addString(str->getValue().str(), isIdOperand(&I, i));
+          } else if (auto *shape = llvh::dyn_cast<LiteralStaticShape>(op)) {
+            const auto *desc = shape->getData();
+            staticShapeDescriptions_.insert({desc, ""});
+            for (size_t p = 0; p < desc->size(); ++p)
+              strings.addString(desc->getPropertyName(p).str(), true);
           }
         }
       }
@@ -450,6 +456,56 @@ void BytecodeModuleGenerator::collectStrings() {
             : StringLiteralTable::OptimizeMode::Reorder);
     bm_.populateStringMetadataFromStringTable();
   }
+
+  // Names have stable string IDs now. Append the ASCII shape records without
+  // reordering the existing table; the normal HBC serializer carries them.
+  uint32_t shapeStringsStart = strings.getStringTableView().size();
+  for (auto &entry : staticShapeDescriptions_) {
+    const auto *shape = entry.first;
+    bool typed = shape->size() == 0;
+    for (size_t i = 0; i < shape->size(); ++i)
+      typed |= shape->getPropertyType(i) != Type::createAnyType() ||
+          shape->getPropertyTargetFunc(i);
+    std::ostringstream record;
+    record << "SHS1 " << typed;
+    for (size_t i = 0; i < shape->size(); ++i) {
+      Type type = shape->getPropertyType(i);
+      Function *target = shape->getPropertyTargetFunc(i);
+      unsigned code;
+      if (target)
+        code = 7;
+      else if (type == Type::createNumber())
+        code = 1;
+      else if (type == Type::unionTy(Type::createNull(), Type::createUndefined()))
+        code = 2;
+      else if (type == Type::createString())
+        code = 3;
+      else if (type == Type::createBoolean())
+        code = 4;
+      else if (type == Type::unionTy(
+                   Type::createNumber(),
+                   Type::unionTy(Type::createNull(), Type::createUndefined())))
+        code = 5;
+      else if (type == Type::createObject())
+        code = 6;
+      else if (type == Type::createAnyType())
+        code = 15;
+      else
+        hermes_fatal("unsupported static shape property type for HBC");
+      auto attrs = shape->getPropertyAttrs(i);
+      unsigned flags =
+          unsigned(attrs.writable) | (unsigned(attrs.enumerable) << 1) |
+          (unsigned(attrs.configurable) << 2) |
+          (unsigned(shape->getPropertyKind(i) == PropertyKind::Accessor) << 3);
+      record << ' ' << getIdentifierID(shape->getPropertyName(i).str())
+             << ' ' << code << ' ' << flags
+             << ' ' << (target ? addFunction(target) + 1 : 0);
+    }
+    entry.second = record.str();
+    strings.addString(entry.second, false);
+  }
+  strings.populateStorage(StringLiteralTable::OptimizeMode::None);
+  bm_.appendStringMetadataFromStringTable(shapeStringsStart);
 }
 
 namespace {

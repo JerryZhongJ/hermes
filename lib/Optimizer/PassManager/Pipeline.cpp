@@ -84,6 +84,8 @@ void hermes::runFullOptimizationPasses(Module &M) {
   PM.addScopeElimination();
   PM.addFunctionAnalysis();
   PM.addPinClosureShapeGuards();
+  if (M.getContext().getOptimizationSettings().nativeBuiltinFusions)
+    PM.addReadonlyKeyedMark();
   PM.addInlining();
   PM.addDCE();
   PM.addObjectMergeNewStores();
@@ -117,6 +119,10 @@ void hermes::runFullOptimizationPasses(Module &M) {
   PM.addTDZDedup();
   PM.addSimplifyCFG();
 
+  if (M.getContext().getOptimizationSettings().nativeBuiltinFusions) {
+    PM.addInstSimplify();
+    PM.addStringSliceComparisons();
+  }
   PM.addInstSimplify();
   PM.addFuncSigOpts();
   if (M.getContext().getOptimizationSettings().removeUselessSpeculativeGuards)
@@ -179,6 +185,10 @@ void hermes::runOptimizationPassesToFixedPoint(Module &M) {
   PM.addObjectStackPromotion();
   PM.addCSE();
   PM.addTDZDedup();
+  if (M.getContext().getOptimizationSettings().nativeBuiltinFusions) {
+    PM.addStringSliceComparisons();
+    PM.addInstSimplify();
+  }
   PM.addFuncSigOpts();
 
   PM.addMetroRequire();

@@ -54,6 +54,8 @@ class BytecodeModuleGenerator {
   /// Mapping from Function * to a sequential ID.
   llvh::MapVector<Function *, unsigned> functionIDMap_{};
 
+  llvh::MapVector<const StaticShapeDesc *, std::string> staticShapeDescriptions_;
+
   /// Generates debug information.
   /// Stores the filename table.
   DebugInfoGenerator debugInfoGenerator_;
@@ -162,6 +164,10 @@ class BytecodeModuleGenerator {
   /// if assertions are enabled.
   unsigned getStringID(llvh::StringRef str) const {
     return bm_.getStringID(str);
+  }
+
+  unsigned getStaticShapeID(const StaticShapeDesc *shape) const {
+    return getStringID(staticShapeDescriptions_.find(shape)->second);
   }
 
   /// \returns the index of the string in this module's string table, assuming

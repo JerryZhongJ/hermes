@@ -150,9 +150,13 @@ PRIVATE_BUILTIN(applyWithNewTarget)
 PRIVATE_BUILTIN(exportAll)
 PRIVATE_BUILTIN(exponentiationOperator)
 PRIVATE_BUILTIN(initRegexNamedGroups)
+PRIVATE_BUILTIN(stringConcat)
 
 PRIVATE_BUILTIN(functionPrototypeApply)
 PRIVATE_BUILTIN(functionPrototypeCall)
+PRIVATE_BUILTIN(stringSliceMatch)
+PRIVATE_BUILTIN(objectTagSliceMatch)
+PRIVATE_BUILTIN(readonlyKeyedMark)
 
 JS_BUILTIN(spawnAsync)
 MARK_FIRST_JS_BUILTIN(spawnAsync)

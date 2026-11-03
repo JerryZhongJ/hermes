@@ -33,6 +33,7 @@
 #include "hermes/VM/RuntimeModule-inline.h"
 #include "hermes/VM/StackFrame-inline.h"
 #include "hermes/VM/StringPrimitive.h"
+#include "hermes/VM/StringBuilder.h"
 #include "hermes/VM/StringPrimitiveValueDenseMapInfo-inline.h"
 #include "hermes/VM/StringView.h"
 #include "hermes/VM/WeakRoot-inline.h"
@@ -43,6 +44,8 @@
 #include "llvh/Support/raw_ostream.h"
 
 #include "Interpreter-internal.h"
+#include "JSLib/JSLibInternal.h"
+#include "hermes/Support/NativeSearch.h"
 
 using llvh::dbgs;
 using namespace hermes::inst;
@@ -101,6 +104,24 @@ HERMES_SLOW_STATISTIC(
 
 namespace hermes {
 namespace vm {
+static CallResult<HermesValue> concatThreeKnownStrings(
+    Runtime &runtime, Handle<StringPrimitive> a,
+    Handle<StringPrimitive> b, Handle<StringPrimitive> c) {
+  SafeUInt32 size(a->getStringLength());
+  size.add(b->getStringLength());
+  size.add(c->getStringLength());
+  if (LLVM_UNLIKELY(size.isOverflowed()))
+    return runtime.raiseRangeError("resulting string length exceeds limit");
+  auto builder = StringBuilder::createStringBuilder(
+      runtime, size, a->isASCII() && b->isASCII() && c->isASCII());
+  if (LLVM_UNLIKELY(builder == ExecutionStatus::EXCEPTION))
+    return ExecutionStatus::EXCEPTION;
+  builder->appendStringPrim(a);
+  builder->appendStringPrim(b);
+  builder->appendStringPrim(c);
+  return builder->getStringPrimitive().getHermesValue();
+}
+
 
 /// Initialize the state of some internal variables based on the current
 /// code block.
@@ -1189,6 +1210,28 @@ tailCall:
         goto doCall;
       }
 
+      CASE(CallSearchN) {
+        auto fast = ip->iCallSearchN.op5 == static_cast<uint8_t>(NativeSearchKind::ArrayIncludesNumber)
+            ? tryFastArrayNumberIncludes(
+                  runtime, O2REG(CallSearchN), O3REG(CallSearchN), O4REG(CallSearchN))
+            : ip->iCallSearchN.op5 == static_cast<uint8_t>(NativeSearchKind::TypedArrayIndexOfNumber)
+                ? tryFastTypedArrayNumberIndexOf(
+                      runtime, O2REG(CallSearchN), O3REG(CallSearchN), O4REG(CallSearchN))
+                : OptValue<HermesValue>{};
+        if (fast) {
+          O1REG(CallSearchN) = fast.getValue();
+          ip = NEXTINST(CallSearchN);
+          DISPATCH;
+        }
+        callArgCount = 2;
+        nextIP = NEXTINST(CallSearchN);
+        StackFramePtr fr{runtime.getStackPointer()};
+        fr.getArgRefUnsafe(-1) = O3REG(CallSearchN);
+        fr.getArgRefUnsafe(0) = O4REG(CallSearchN);
+        callNewTarget = HermesValue::encodeUndefinedValue().getRaw();
+        goto doCall;
+      }
+
       CASE(Call2) {
         callArgCount = 2;
         nextIP = NEXTINST(Call2);
@@ -1854,14 +1897,15 @@ tailCall:
       }
 
       CASE(LoadParentNoTraps) {
-        assert(
-            !vmcast<JSObject>(O2REG(LoadParentNoTraps))->isProxyObject() &&
-            "proxy is not supported");
-        auto *parent =
-            vmcast<JSObject>(O2REG(LoadParentNoTraps))->getParent(runtime);
-        O1REG(LoadParentNoTraps) = parent
-            ? HermesValue::encodeObjectValue(parent)
-            : HermesValue::encodeNullValue();
+        auto value = O2REG(LoadParentNoTraps);
+        if (!value.isObject() || vmcast<JSObject>(value)->isProxyObject()) {
+          O1REG(LoadParentNoTraps) = HermesValue::encodeUndefinedValue();
+        } else {
+          auto *parent = vmcast<JSObject>(value)->getParent(runtime);
+          O1REG(LoadParentNoTraps) = parent
+              ? HermesValue::encodeObjectValue(parent)
+              : HermesValue::encodeNullValue();
+        }
         ip = NEXTINST(LoadParentNoTraps);
         DISPATCH;
       }
@@ -1884,9 +1928,9 @@ tailCall:
 #define INC_NUMGETBYIDDICT (void)NumGetByIdDict;
 #endif
 
-#define GET_BY_ID_IMPL(name)                                                  \
+#define GET_BY_ID_IMPL(name, knownObject)                                                  \
   ++NumGetById;                                                               \
-  if (LLVM_LIKELY(O2REG(name).isObject())) {                                  \
+  if (knownObject || LLVM_LIKELY(O2REG(name).isObject())) {                                  \
     auto *obj = vmcast<JSObject>(O2REG(name));                                \
     auto cacheIdx = ip->i##name.op3;                                          \
     auto *cacheEntry = curCodeBlock->getReadCacheEntry(cacheIdx);             \
@@ -1936,27 +1980,33 @@ tailCall:
       CASE(TryGetByIdLong) {
         tryProp = true;
         idVal = ip->iTryGetByIdLong.op4;
-        GET_BY_ID_IMPL(TryGetByIdLong);
+        GET_BY_ID_IMPL(TryGetByIdLong, false);
       }
+      CASE(GetByIdObject) {
+        tryProp = false;
+        idVal = ip->iGetByIdObject.op4;
+        GET_BY_ID_IMPL(GetByIdObject, true);
+      }
+
       CASE(GetByIdLong) {
         tryProp = false;
         idVal = ip->iGetByIdLong.op4;
-        GET_BY_ID_IMPL(GetByIdLong);
+        GET_BY_ID_IMPL(GetByIdLong, false);
       }
       CASE(GetByIdShort) {
         tryProp = false;
         idVal = ip->iGetByIdShort.op4;
-        GET_BY_ID_IMPL(GetByIdShort);
+        GET_BY_ID_IMPL(GetByIdShort, false);
       }
       CASE(TryGetById) {
         tryProp = true;
         idVal = ip->iTryGetById.op4;
-        GET_BY_ID_IMPL(TryGetById);
+        GET_BY_ID_IMPL(TryGetById, false);
       }
       CASE(GetById) {
         tryProp = false;
         idVal = ip->iGetById.op4;
-        GET_BY_ID_IMPL(GetById);
+        GET_BY_ID_IMPL(GetById, false);
       }
 
 #undef INC_NUMGETBYIDDICT
@@ -2057,10 +2107,36 @@ tailCall:
         CompressedPointer clazzPtr{obj->getClassGCPtr()};
         // If we have a cache hit, reuse the cached offset and immediately
         // return the property.
-        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr)) {
+        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr) &&
+            !obj->getClass(runtime)->isTyped()) {
           ++NumPutByIdCacheHits;
           JSObject::setNamedSlotValueUnsafe(
               obj, runtime, cacheEntry->getSlot(), shv);
+          ip = nextIP;
+          DISPATCH;
+        }
+
+        // A typed cache hit still has a valid slot. Check its value constraint
+        // without repeating the generic property-name lookup.
+        if (cacheEntry->clazz == clazzPtr) {
+          auto slot = cacheEntry->getSlot();
+          auto type = obj->getClass(runtime)->tryGetTypedPropertyTypeBySlot(
+              runtime, slot);
+          if (type && typedPropertyValueMatches(
+                  *type, O2REG(PutByIdLoose),
+                  JSObject::getNamedSlotValueUnsafe(obj, runtime, slot)
+                      .unboxToHV(runtime))) {
+            JSObject::setNamedSlotValueUnsafe(obj, runtime, slot, shv);
+          } else {
+            CAPTURE_IP(JSObject::checkTypedPropertyStoreBySlot(
+                runtime.makeHandle(vmcast<JSObject>(O1REG(PutByIdLoose))),
+                runtime, slot, runtime.makeHandle(O2REG(PutByIdLoose))));
+            ENCODE_HV_AS_SHV(shv, O2REG(PutByIdLoose));
+            JSObject::setNamedSlotValueUnsafe(
+                vmcast<JSObject>(O1REG(PutByIdLoose)), runtime, slot, shv);
+            gcScope.flushToSmallCount(KEEP_HANDLES);
+          }
+          ++NumPutByIdCacheHits;
           ip = nextIP;
           DISPATCH;
         }
@@ -2073,7 +2149,8 @@ tailCall:
         const auto &addCacheEntry =
             curCodeBlock->getRuntimeModule()->getAddCacheEntry(
                 cacheEntry->getAddCacheIndex());
-        if (LLVM_LIKELY(addCacheEntry.startClazz == clazzPtr) &&
+        if (!obj->getClass(runtime)->isTyped() &&
+            LLVM_LIKELY(addCacheEntry.startClazz == clazzPtr) &&
             LLVM_LIKELY(addCacheEntry.resultClazz) &&
             LLVM_LIKELY(
                 addCacheEntry.getParentEpoch() ==
@@ -2135,6 +2212,141 @@ tailCall:
         DISPATCH;
       }
 
+      CASE(GetByValNumOp) {
+        ++NumGetByVal;
+        const auto encodedMode = ip->iGetByValNumOp.op6;
+        const unsigned mode = encodedMode & 7;
+        uint32_t index;
+        if (sh_tryfast_f64_to_u32(O3REG(GetByValNumOp).f64, index) &&
+            LLVM_LIKELY(O2REG(GetByValNumOp).isObject())) {
+          ++NumGetByValObjInd;
+          if (encodedMode & 0x80) {
+            auto *array = dyn_vmcast<JSTypedArray<double, CellKind::Float64ArrayKind>>(
+                O2REG(GetByValNumOp));
+            if (array && index < array->getLength() && array->attached(runtime)) {
+              ++NumGetByValObjIndFast;
+              const double read = array->monoAt(runtime, index);
+              if (mode == 4) {
+                O4REG(GetByValNumOp) =
+                    HermesValue::encodeUntrustedNumberValue(read);
+                ip = NEXTINST(GetByValNumOp);
+                DISPATCH;
+              }
+              // Test raw doubles before NaN boxing, using the original guard.
+              SHLegacyValue rawRead;
+              rawRead.f64 = read;
+              if (_sh_ljs_are_both_non_nan_numbers(
+                      rawRead, O5REG(GetByValNumOp))) {
+                double other = O5REG(GetByValNumOp).getNumber();
+                double left = mode & 1 ? other : read;
+                double right = mode & 1 ? read : other;
+                O4REG(GetByValNumOp) = HermesValue::encodeTrustedNumberValue(
+                    mode & 2 ? left * right : left + right);
+                ip = NEXTINST(GetByValNumOp);
+                DISPATCH;
+              }
+              // Keep the already-read value; conversions must not reread it.
+              O1REG(GetByValNumOp) =
+                  HermesValue::encodeUntrustedNumberValue(read);
+              goto getByValNumOpValue;
+            }
+          }
+          auto value = tryFastGetComputedNoAlloc(
+              runtime, vmcast<JSObject>(O2REG(GetByValNumOp)), index);
+          if (value) {
+            ++NumGetByValObjIndFast;
+            if (mode == 4 && value->isNumber()) {
+              O4REG(GetByValNumOp) = *value;
+              ip = NEXTINST(GetByValNumOp);
+              DISPATCH;
+            }
+            if (mode != 4 && _sh_ljs_are_both_non_nan_numbers(
+                    *value, O5REG(GetByValNumOp))) {
+              double read = value->getNumber();
+              double other = O5REG(GetByValNumOp).getNumber();
+              double left = mode & 1 ? other : read;
+              double right = mode & 1 ? read : other;
+              O4REG(GetByValNumOp) = HermesValue::encodeTrustedNumberValue(
+                  mode & 2 ? left * right : left + right);
+              ip = NEXTINST(GetByValNumOp);
+              DISPATCH;
+            }
+            O1REG(GetByValNumOp) = *value;
+            goto getByValNumOpValue;
+          }
+        }
+        {
+          CAPTURE_IP_ASSIGN(
+              ExecutionStatus status, caseGetByVal(runtime, frameRegs, ip));
+          if (LLVM_UNLIKELY(status == ExecutionStatus::EXCEPTION))
+            goto exception;
+          gcScope.flushToSmallCount(KEEP_HANDLES);
+        }
+      getByValNumOpValue:
+        if (mode == 4) {
+          if (O1REG(GetByValNumOp).isNumber()) {
+            O4REG(GetByValNumOp) = O1REG(GetByValNumOp);
+          } else {
+            CAPTURE_IP(res = toNumber_RJS(
+                           runtime, Handle<>(&O1REG(GetByValNumOp))));
+            if (res == ExecutionStatus::EXCEPTION)
+              goto exception;
+            gcScope.flushToSmallCount(KEEP_HANDLES);
+            O4REG(GetByValNumOp) = res.getValue();
+          }
+        } else if (mode & 2) {
+          // Adapt the original Mul operands; CAPTURE_IP retains the actual IP.
+          inst::MulInst original{};
+          original.opCode = inst::OpCode::Mul;
+          original.op1 = ip->iGetByValNumOp.op4;
+          original.op2 = mode & 1 ? ip->iGetByValNumOp.op5
+                                      : ip->iGetByValNumOp.op1;
+          original.op3 = mode & 1 ? ip->iGetByValNumOp.op1
+                                      : ip->iGetByValNumOp.op5;
+          CAPTURE_IP_ASSIGN(
+              ExecutionStatus status,
+              doOperSlowPath_RJS<doMul>(runtime, frameRegs, &original));
+          if (LLVM_UNLIKELY(status == ExecutionStatus::EXCEPTION))
+            goto exception;
+          gcScope.flushToSmallCount(KEEP_HANDLES);
+        } else {
+          auto left = mode & 1 ? &O5REG(GetByValNumOp) : &O1REG(GetByValNumOp);
+          auto right = mode & 1 ? &O1REG(GetByValNumOp) : &O5REG(GetByValNumOp);
+          CAPTURE_IP(res = addOp_RJS(runtime, Handle<>(left), Handle<>(right)));
+          if (res == ExecutionStatus::EXCEPTION)
+            goto exception;
+          gcScope.flushToSmallCount(KEEP_HANDLES);
+          O4REG(GetByValNumOp) = res.getValue();
+        }
+        ip = NEXTINST(GetByValNumOp);
+        DISPATCH;
+      }
+
+      CASE(GetFloat64ByVal) {
+        ++NumGetByVal;
+        uint32_t index;
+        if (sh_tryfast_f64_to_u32(O3REG(GetFloat64ByVal).f64, index)) {
+          auto *array = dyn_vmcast<JSTypedArray<double, CellKind::Float64ArrayKind>>(
+              O2REG(GetFloat64ByVal));
+          if (array && index < array->getLength() && array->attached(runtime)) {
+            ++NumGetByValObjInd;
+            ++NumGetByValTAInd;
+            ++NumGetByValObjIndFast;
+            O1REG(GetFloat64ByVal) = HermesValue::encodeUntrustedNumberValue(
+                array->monoAt(runtime, index));
+            ip = NEXTINST(GetFloat64ByVal);
+            DISPATCH;
+          }
+        }
+        CAPTURE_IP_ASSIGN(
+            ExecutionStatus res, caseGetByVal(runtime, frameRegs, ip));
+        if (LLVM_UNLIKELY(res == ExecutionStatus::EXCEPTION))
+          goto exception;
+        gcScope.flushToSmallCount(KEEP_HANDLES);
+        ip = NEXTINST(GetFloat64ByVal);
+        DISPATCH;
+      }
+
       CASE(GetByVal) {
         ++NumGetByVal;
 
@@ -2171,6 +2383,88 @@ tailCall:
         DISPATCH;
       }
 
+      CASE(GetByValNOrJump) {
+        ++NumGetByVal;
+        PinnedHermesValue resultValue;
+        uint32_t index;
+        if (sh_tryfast_f64_to_u32(O5REG(GetByValNOrJump).f64, index) &&
+            LLVM_LIKELY(O4REG(GetByValNOrJump).isObject())) {
+          ++NumGetByValObjInd;
+          if (HERMES_SLOW_STATISTIC_ENABLED) {
+            if (vmisa<ArrayImpl>(O4REG(GetByValNOrJump)))
+              ++NumGetByValArrInd;
+            else if (vmisa<JSTypedArrayBase>(O4REG(GetByValNOrJump)))
+              ++NumGetByValTAInd;
+          }
+          if (auto result = tryFastGetComputedNoAlloc(
+                  runtime, vmcast<JSObject>(O4REG(GetByValNOrJump)), index)) {
+            ++NumGetByValObjIndFast;
+            resultValue = *result;
+            O3REG(GetByValNOrJump) = resultValue;
+            goto getByValNumberResult;
+          }
+        }
+        {
+          CAPTURE_IP_ASSIGN(
+              ExecutionStatus res, caseGetByValNOrJump(runtime, frameRegs, ip));
+          if (LLVM_UNLIKELY(res == ExecutionStatus::EXCEPTION))
+            goto exception;
+          gcScope.flushToSmallCount(KEEP_HANDLES);
+        }
+        resultValue = O3REG(GetByValNOrJump);
+      getByValNumberResult:
+        if (LLVM_LIKELY(resultValue.isNumber())) {
+          O2REG(GetByValNOrJump) = resultValue;
+          ip = ip->iGetByValNOrJump.op6 != 0
+              ? IPADD(ip->iGetByValNOrJump.op1)
+              : NEXTINST(GetByValNOrJump);
+        } else {
+          ip = ip->iGetByValNOrJump.op6 != 0
+              ? NEXTINST(GetByValNOrJump)
+              : IPADD(ip->iGetByValNOrJump.op1);
+        }
+        DISPATCH;
+      }
+
+      CASE(GetByValNKeyCopyOrJump) {
+        ++NumGetByVal;
+        PinnedHermesValue resultValue;
+        uint32_t index;
+        if (sh_tryfast_f64_to_u32(O5REG(GetByValNKeyCopyOrJump).f64, index) &&
+            LLVM_LIKELY(O4REG(GetByValNKeyCopyOrJump).isObject())) {
+          ++NumGetByValObjInd;
+          if (HERMES_SLOW_STATISTIC_ENABLED) {
+            if (vmisa<ArrayImpl>(O4REG(GetByValNKeyCopyOrJump)))
+              ++NumGetByValArrInd;
+            else if (vmisa<JSTypedArrayBase>(O4REG(GetByValNKeyCopyOrJump)))
+              ++NumGetByValTAInd;
+          }
+          if (auto result = tryFastGetComputedNoAlloc(
+                  runtime, vmcast<JSObject>(O4REG(GetByValNKeyCopyOrJump)), index)) {
+            ++NumGetByValObjIndFast;
+            resultValue = *result;
+            O3REG(GetByValNKeyCopyOrJump) = resultValue;
+            goto getByValNumberKeyCopyResult;
+          }
+        }
+        {
+          CAPTURE_IP_ASSIGN(
+              ExecutionStatus res, caseGetByValNOrJump(runtime, frameRegs, ip));
+          if (LLVM_UNLIKELY(res == ExecutionStatus::EXCEPTION))
+            goto exception;
+          gcScope.flushToSmallCount(KEEP_HANDLES);
+        }
+        resultValue = O3REG(GetByValNKeyCopyOrJump);
+      getByValNumberKeyCopyResult:
+        O5REG(GetByValNKeyCopyOrJump) = O6REG(GetByValNKeyCopyOrJump);
+        bool number = resultValue.isNumber();
+        if (number)
+          O2REG(GetByValNKeyCopyOrJump) = resultValue;
+        ip = number ? NEXTINST(GetByValNKeyCopyOrJump)
+                    : IPADD(ip->iGetByValNKeyCopyOrJump.op1);
+        DISPATCH;
+      }
+
       CASE_OUTOFLINE(GetByValWithReceiver);
 
       CASE(DefineOwnById) {
@@ -2184,7 +2478,8 @@ tailCall:
         CompressedPointer clazzPtr{obj->getClassGCPtr()};
         // If we have a cache hit, reuse the cached offset and immediately
         // write the property.
-        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr)) {
+        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr) &&
+            !obj->getClass(runtime)->isTyped()) {
           JSObject::setNamedSlotValueUnsafe(
               obj, runtime, cacheEntry->getSlot(), shv);
           ip = NEXTINST(DefineOwnById);
@@ -2214,7 +2509,8 @@ tailCall:
         CompressedPointer clazzPtr{obj->getClassGCPtr()};
         // If we have a cache hit, reuse the cached offset and immediately
         // write the property.
-        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr)) {
+        if (LLVM_LIKELY(cacheEntry->clazz == clazzPtr) &&
+            !obj->getClass(runtime)->isTyped()) {
           JSObject::setNamedSlotValueUnsafe(
               obj, runtime, cacheEntry->getSlot(), shv);
           ip = NEXTINST(DefineOwnByIdLong);
@@ -2500,6 +2796,34 @@ tailCall:
       }
       INCDECOP(Inc)
       INCDECOP(Dec)
+#define CHECKED_NO_COPY(name)
+#define CHECKED_MATH_COPY(name) \
+        O5REG(name) = left;     \
+        O6REG(name) = right;
+#define CHECKED_MATH(name, operation, copyInputs)                 \
+      CASE(name) {                                             \
+        auto left = O3REG(name);                               \
+        auto right = O4REG(name);                              \
+        if (LLVM_UNLIKELY(!left.isNumber() || !right.isNumber())) { \
+          ip = IPADD(ip->i##name.op1);                          \
+          DISPATCH;                                            \
+        }                                                      \
+        copyInputs(name)                                       \
+        O2REG(name) = HermesValue::encodeTrustedNumberValue(     \
+            left.getNumber() operation right.getNumber());      \
+        ip = NEXTINST(name);                                   \
+        DISPATCH;                                              \
+      }
+      CHECKED_MATH(AddNOrJumpLong, +, CHECKED_NO_COPY)
+      CHECKED_MATH(SubNOrJumpLong, -, CHECKED_NO_COPY)
+      CHECKED_MATH(MulNOrJumpLong, *, CHECKED_NO_COPY)
+      CHECKED_MATH(DivNOrJumpLong, /, CHECKED_NO_COPY)
+      CHECKED_MATH(AddNCopyOrJumpLong, +, CHECKED_MATH_COPY)
+      CHECKED_MATH(MulNCopyOrJumpLong, *, CHECKED_MATH_COPY)
+      CHECKED_MATH(DivNCopyOrJumpLong, /, CHECKED_MATH_COPY)
+#undef CHECKED_MATH
+#undef CHECKED_MATH_COPY
+#undef CHECKED_NO_COPY
       CASE(AddN) {
         O1REG(Add) = HermesValue::encodeTrustedNumberValue(
             O2REG(Add).getNumber() + O3REG(Add).getNumber());
@@ -2537,6 +2861,20 @@ tailCall:
         gcScope.flushToSmallCount(KEEP_HANDLES);
         O1REG(AddS) = res.getValue();
         ip = NEXTINST(AddS);
+        DISPATCH;
+      }
+
+      CASE(AddS3) {
+        CAPTURE_IP(
+            res = concatThreeKnownStrings(
+                runtime, Handle<StringPrimitive>::vmcast(&O2REG(AddS3)),
+                Handle<StringPrimitive>::vmcast(&O3REG(AddS3)),
+                Handle<StringPrimitive>::vmcast(&O4REG(AddS3))));
+        if (LLVM_UNLIKELY(res == ExecutionStatus::EXCEPTION))
+          goto exception;
+        gcScope.flushToSmallCount(KEEP_HANDLES);
+        O1REG(AddS3) = res.getValue();
+        ip = NEXTINST(AddS3);
         DISPATCH;
       }
 
@@ -3037,6 +3375,176 @@ tailCall:
         DISPATCH;
       }
 
+      CASE(TrySetStaticShape) {
+        CAPTURE_IP_ASSIGN(
+            ExecutionStatus status,
+            curCodeBlock->getRuntimeModule()->trySetStaticShape(
+                runtime.makeHandle(O1REG(TrySetStaticShape)),
+                ip->iTrySetStaticShape.op2));
+        if (status == ExecutionStatus::EXCEPTION)
+          goto exception;
+        gcScope.flushToSmallCount(KEEP_HANDLES);
+        ip = NEXTINST(TrySetStaticShape);
+        DISPATCH;
+      }
+      CASE(HasStaticShape) {
+        auto value = O2REG(HasStaticShape);
+        auto expected = curCodeBlock->getRuntimeModule()->getStaticShapeClass(
+            ip->iHasStaticShape.op3);
+        bool matches = value.isObject() &&
+            CompressedPointer{vmcast<JSObject>(value)->getClassGCPtr()} == expected &&
+            vmcast<JSObject>(value)->getParent(runtime);
+        auto resultReg = ip->iHasStaticShape.op1;
+        auto objectReg = ip->iHasStaticShape.op2;
+        O1REG(HasStaticShape) = HermesValue::encodeBoolValue(matches);
+        ip = NEXTINST(HasStaticShape);
+        if constexpr (!SingleStep && !EnableCrashTrace) {
+          // Execute an adjacent use of this boolean without another dispatch.
+          // Keep the stored boolean and the ordinary debugger stepping path.
+          if (ip->opCode == OpCode::Mov &&
+              ip->iMov.op1 != resultReg && ip->iMov.op1 != objectReg) {
+            O1REG(Mov) = O2REG(Mov);
+            ip = NEXTINST(Mov);
+          }
+          switch (ip->opCode) {
+#define SHAPE_BRANCH(name, condition)                  \
+  case OpCode::name:                                  \
+    if (ip->i##name.op2 == resultReg)                  \
+      ip = (condition) ? IPADD(ip->i##name.op1) : NEXTINST(name); \
+    break;
+            SHAPE_BRANCH(JmpTrue, matches)
+            SHAPE_BRANCH(JmpTrueLong, matches)
+            SHAPE_BRANCH(JmpFalse, !matches)
+            SHAPE_BRANCH(JmpFalseLong, !matches)
+#undef SHAPE_BRANCH
+            default:
+              break;
+          }
+          if (matches) {
+            switch (ip->opCode) {
+#define SHAPE_LOAD(name)                                       \
+  case OpCode::name:                                          \
+    if (ip->i##name.op2 == objectReg) {                        \
+      O1REG(name) = JSObject::getNamedSlotValueUnsafe(         \
+          vmcast<JSObject>(O2REG(name)), runtime, ip->i##name.op3) \
+                        .unboxToHV(runtime);                  \
+      ip = NEXTINST(name);                                    \
+    }                                                         \
+    break;
+              SHAPE_LOAD(GetOwnBySlotIdx)
+              SHAPE_LOAD(GetOwnBySlotIdxLong)
+#undef SHAPE_LOAD
+              default:
+                break;
+            }
+          }
+        }
+        DISPATCH;
+      }
+// Keep the successful slot-load execution fusion of HasStaticShape.
+#define FUSED_SHAPE_LOAD(name)                                  \
+  case OpCode::name:                                            \
+    if (ip->i##name.op2 == objectReg) {                          \
+      O1REG(name) = JSObject::getNamedSlotValueUnsafe(            \
+          vmcast<JSObject>(O2REG(name)), runtime, ip->i##name.op3) \
+                        .unboxToHV(runtime);                    \
+      ip = NEXTINST(name);                                      \
+    }                                                          \
+    break;
+#define FUSED_SHAPE_BRANCH(name, invert)                         \
+      CASE(name) {                                              \
+        auto objectReg = ip->i##name.op2;                        \
+        auto value = O2REG(name);                               \
+        auto expected =                                         \
+            curCodeBlock->getRuntimeModule()->getStaticShapeClass( \
+                ip->i##name.op3);                               \
+        bool matches = value.isObject() &&                      \
+            CompressedPointer{vmcast<JSObject>(value)->getClassGCPtr()} == expected && \
+            vmcast<JSObject>(value)->getParent(runtime);         \
+        ip = (matches != invert) ? IPADD(ip->i##name.op1)        \
+                                 : NEXTINST(name);              \
+        if constexpr (!SingleStep && !EnableCrashTrace) {        \
+          if (matches) {                                        \
+            switch (ip->opCode) {                               \
+              FUSED_SHAPE_LOAD(GetOwnBySlotIdx)                  \
+              FUSED_SHAPE_LOAD(GetOwnBySlotIdxLong)              \
+              default:                                          \
+                break;                                          \
+            }                                                   \
+          }                                                     \
+        }                                                       \
+        DISPATCH;                                               \
+      }
+      FUSED_SHAPE_BRANCH(JmpHasStaticShapeLong, false)
+      FUSED_SHAPE_BRANCH(JmpNotHasStaticShapeLong, true)
+#undef FUSED_SHAPE_BRANCH
+#undef FUSED_SHAPE_LOAD
+#define CHECKED_SLOT_NO_COPY(name)
+#define CHECKED_SLOT_COPY(name) REG(ip->i##name.op5 >> 8) = object;
+#define CHECKED_SLOT_LOAD(name, copyInput)                        \
+      CASE(name) {                                             \
+        auto object = O3REG(name);                             \
+        if (LLVM_UNLIKELY(!object.isObject())) {                \
+          ip = IPADD(ip->i##name.op1);                          \
+          DISPATCH;                                            \
+        }                                                      \
+        auto *obj = vmcast<JSObject>(object);                   \
+        if (LLVM_UNLIKELY(!obj->getParent(runtime))) {          \
+          ip = IPADD(ip->i##name.op1);                          \
+          DISPATCH;                                            \
+        }                                                      \
+        CompressedPointer clazz{obj->getClassGCPtr()};          \
+        auto *cache = curCodeBlock->getReadCacheEntry(ip->i##name.op6); \
+        if (LLVM_UNLIKELY(cache->clazz != clazz)) {             \
+          auto expected = curCodeBlock->getRuntimeModule()      \
+                              ->getStaticShapeClass(ip->i##name.op4); \
+          if (LLVM_UNLIKELY(clazz != expected)) {              \
+            ip = IPADD(ip->i##name.op1);                        \
+            DISPATCH;                                          \
+          }                                                    \
+          cache->clazz = clazz;                               \
+        }                                                      \
+        auto value = JSObject::getNamedSlotValueUnsafe(         \
+            obj, runtime, ip->i##name.op5 & 0xff)               \
+                         .unboxToHV(runtime);                   \
+        copyInput(name)                                        \
+        O2REG(name) = value;                                   \
+        ip = NEXTINST(name);                                   \
+        DISPATCH;                                              \
+      }
+      CHECKED_SLOT_LOAD(GetOwnBySlotIdxOrJump, CHECKED_SLOT_NO_COPY)
+      CHECKED_SLOT_LOAD(GetOwnBySlotIdxOrJumpLong, CHECKED_SLOT_NO_COPY)
+#undef CHECKED_SLOT_LOAD
+#undef CHECKED_SLOT_COPY
+#undef CHECKED_SLOT_NO_COPY
+      CASE(HasClosureTarget) {
+        O1REG(HasClosureTarget) = HermesValue::encodeBoolValue(
+            curCodeBlock->getRuntimeModule()->hasClosureTarget(
+                O2REG(HasClosureTarget), ip->iHasClosureTarget.op3));
+        ip = NEXTINST(HasClosureTarget);
+        DISPATCH;
+      }
+      CASE(JmpNotHasClosureTarget) {
+        bool matches = curCodeBlock->getRuntimeModule()->hasClosureTarget(
+            O2REG(JmpNotHasClosureTarget), ip->iJmpNotHasClosureTarget.op3);
+        ip = matches ? NEXTINST(JmpNotHasClosureTarget)
+                     : IPADD(ip->iJmpNotHasClosureTarget.op1);
+        DISPATCH;
+      }
+      CASE(PutOwnBySlotIdxChecked) {
+        CAPTURE_IP(JSObject::checkTypedPropertyStoreBySlot(
+            runtime.makeHandle(vmcast<JSObject>(O1REG(PutOwnBySlotIdxChecked))),
+            runtime, ip->iPutOwnBySlotIdxChecked.op3,
+            runtime.makeHandle(O2REG(PutOwnBySlotIdxChecked))));
+        ENCODE_HV_AS_SHV(shv, O2REG(PutOwnBySlotIdxChecked));
+        JSObject::setNamedSlotValueUnsafe(
+            vmcast<JSObject>(O1REG(PutOwnBySlotIdxChecked)), runtime,
+            ip->iPutOwnBySlotIdxChecked.op3, shv);
+        gcScope.flushToSmallCount(KEEP_HANDLES);
+        ip = NEXTINST(PutOwnBySlotIdxChecked);
+        DISPATCH;
+      }
+
       CASE(PutOwnBySlotIdxLong) {
         assert(
             O1REG(PutOwnBySlotIdxLong).isObject() &&
@@ -3199,6 +3707,74 @@ tailCall:
       SHIFTOP(LShift);
       SHIFTOP(RShift);
       SHIFTOP(URshift);
+#define NUMERIC_BITWISE(name, operation, rightMask)                 \
+      CASE(name) {                                               \
+        auto left = truncateToInt32(O2REG(name).getNumber());     \
+        auto right = truncateToInt32(O3REG(name).getNumber());    \
+        O1REG(name) = HermesValue::encodeTrustedNumberValue(       \
+            operation(left, right & rightMask));                 \
+        ip = NEXTINST(name);                                     \
+        DISPATCH;                                                \
+      }
+      NUMERIC_BITWISE(BitAndN, doBitAnd, ~0u)
+      NUMERIC_BITWISE(BitOrN, doBitOr, ~0u)
+      NUMERIC_BITWISE(BitXorN, doBitXor, ~0u)
+      NUMERIC_BITWISE(LShiftN, doLShift, 0x1fu)
+      NUMERIC_BITWISE(RShiftN, doRShift, 0x1fu)
+      NUMERIC_BITWISE(URshiftN, doURshift, 0x1fu)
+#undef NUMERIC_BITWISE
+#define INCREMENT_COMPARE_BRANCH(name) \
+      CASE(name) { \
+        auto value = O3REG(name).getNumber() + 1.0; \
+        O2REG(name) = HermesValue::encodeTrustedNumberValue(value); \
+        /* Read the bound after writing the result, including aliases. */ \
+        bool less = value < O4REG(name).getNumber(); \
+        if (less != static_cast<bool>(ip->i##name.op5)) \
+          ip = IPADD(ip->i##name.op1); \
+        else \
+          ip = NEXTINST(name); \
+        DISPATCH; \
+      }
+      INCREMENT_COMPARE_BRANCH(IncJLessN)
+      INCREMENT_COMPARE_BRANCH(IncJLessNLong)
+#undef INCREMENT_COMPARE_BRANCH
+      CASE(ToU32AndImm) {
+        auto bits = static_cast<uint32_t>(
+            truncateToInt32(O3REG(ToU32AndImm).getNumber()));
+        O1REG(ToU32AndImm) = HermesValue::encodeTrustedNumberValue(bits);
+        O2REG(ToU32AndImm) = HermesValue::encodeTrustedNumberValue(
+            bits & ip->iToU32AndImm.op4);
+        ip = NEXTINST(ToU32AndImm);
+        DISPATCH;
+      }
+      CASE(URshiftU32Imm) {
+        auto left = static_cast<uint32_t>(O2REG(URshiftU32Imm).getNumber());
+        O1REG(URshiftU32Imm) = HermesValue::encodeTrustedNumberValue(
+            left >> (ip->iURshiftU32Imm.op3 & 0x1fu));
+        ip = NEXTINST(URshiftU32Imm);
+        DISPATCH;
+      }
+      CASE(BitAndU32Imm) {
+        auto left = static_cast<uint32_t>(O2REG(BitAndU32Imm).getNumber());
+        O1REG(BitAndU32Imm) = HermesValue::encodeTrustedNumberValue(
+            left & ip->iBitAndU32Imm.op3);
+        ip = NEXTINST(BitAndU32Imm);
+        DISPATCH;
+      }
+      CASE(BitAndNImm) {
+        auto left = truncateToInt32(O2REG(BitAndNImm).getNumber());
+        O1REG(BitAndNImm) = HermesValue::encodeTrustedNumberValue(
+            doBitAnd(left, ip->iBitAndNImm.op3));
+        ip = NEXTINST(BitAndNImm);
+        DISPATCH;
+      }
+      CASE(URshiftNImm) {
+        auto left = truncateToInt32(O2REG(URshiftNImm).getNumber());
+        O1REG(URshiftNImm) = HermesValue::encodeTrustedNumberValue(
+            doURshift(left, ip->iURshiftNImm.op3 & 0x1fu));
+        ip = NEXTINST(URshiftNImm);
+        DISPATCH;
+      }
       CONDOP(Less, <, lessOp_RJS);
       CONDOP(LessEq, <=, lessEqualOp_RJS);
       CONDOP(Greater, >, greaterOp_RJS);
