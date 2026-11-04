@@ -1,0 +1,33 @@
+# RUN: %hermesc -O0 -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=IR
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=BC
+# RUN: %hermes -O0 -verify-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %hermes -O -verify-ir -annotation-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %shermes -O0 -verify-ir -exec -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %shermes -O -verify-ir -exec -annotation-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %hermesc -O -emit-binary -out %t.hbc -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js
+# RUN: %hermes %t.hbc | %FileCheck %s --check-prefix=OUT --match-full-lines
+
+# IR-LABEL: function invoke(
+# IR: IsClosureWithTargetInst {{.*}}, %target(): functionCode, empty: any
+# IR-NEXT: {{.*}}CondBranchInst
+# IR: CallInst [njsf] {{.*}}, %target(): functionCode, true: boolean
+# IR-NEXT: {{.*}}BranchInst
+# IR: CallInst {{.*}}, empty: any, false: boolean
+# IR-NEXT: {{.*}}BranchInst
+# IR: PhiInst
+
+# BC: JmpNotClosureWithTarget
+# BC-NOT: {{^ *}}IsClosureWithTarget
+
+# OUT: 42
+# OUT-NEXT: 40
+# OUT-NEXT: 42
+# OUT-NEXT: 42 1
+# OUT-NEXT: TypeError
+# OUT-NEXT: 12 22
+# OUT-NEXT: 3 1 undefined
+# OUT-NEXT: 42
+# OUT-NEXT: get,arg,call
+# OUT-NEXT: expected
+# OUT-NEXT: 3
+# OUT-NEXT: 1

@@ -1331,6 +1331,11 @@ _sh_string_concat(SHRuntime *shr, uint32_t argCount, ...);
 SHERMES_EXPORT SHLegacyValue _sh_ljs_typeof(SHRuntime *shr, SHLegacyValue *v);
 SHERMES_EXPORT bool _sh_ljs_typeof_is(SHLegacyValue val, uint16_t types);
 
+/// Test code identity without invoking bound functions, proxies or traps.
+SHERMES_EXPORT bool _sh_ljs_is_closure_with_target(
+    SHLegacyValue value,
+    NativeJSFunctionPtr expectedTarget);
+
 SHERMES_EXPORT SHLegacyValue _sh_ljs_new_object(SHRuntime *shr);
 SHERMES_EXPORT SHLegacyValue _sh_ljs_new_object_with_parent(
     SHRuntime *shr,

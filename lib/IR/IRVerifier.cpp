@@ -261,6 +261,8 @@ bool Verifier::visitFunction(const Function &F) {
         llvh::isa<BaseCallInst>(user) ||
             llvh::isa<BaseCreateLexicalChildInst>(user) ||
             llvh::isa<GetClosureScopeInst>(user) ||
+            llvh::isa<IsClosureWithTargetInst>(user) ||
+            llvh::isa<HBCCmpBrIsClosureWithTargetInst>(user) ||
             llvh::isa<CreateThisInst>(user),
         "Function can only be an operand to certain instructions");
   }
@@ -842,6 +844,21 @@ bool Verifier::visitCondBranchInst(const CondBranchInst &Inst) {
 
 bool Verifier::visitTypeOfInst(const TypeOfInst &) {
   // Nothing to verify at this point.
+  return true;
+}
+
+bool Verifier::visitIsClosureWithTargetInst(
+    const IsClosureWithTargetInst &Inst) {
+  AssertIWithMsg(
+      Inst,
+      llvh::isa<Function>(
+          Inst.getOperand(IsClosureWithTargetInst::ClosureTargetIdx)),
+      "IsClosureWithTargetInst closure target must be a Function");
+  AssertIWithMsg(
+      Inst,
+      llvh::isa<Function>(Inst.getTarget()) ||
+          llvh::isa<EmptySentinel>(Inst.getTarget()),
+      "IsClosureWithTargetInst inferred target must be a Function or EmptySentinel");
   return true;
 }
 
@@ -1544,6 +1561,16 @@ bool Verifier::visitLoadParamInst(hermes::LoadParamInst const &Inst) {
 bool Verifier::visitHBCCompareBranchInst(const HBCCompareBranchInst &Inst) {
   return visitCondBranchLikeInst(Inst) && visitBinaryOperatorLikeInst(Inst);
 }
+bool Verifier::visitHBCCmpBrIsClosureWithTargetInst(
+    const HBCCmpBrIsClosureWithTargetInst &Inst) {
+  AssertIWithMsg(
+      Inst,
+      llvh::isa<Function>(
+          Inst.getOperand(HBCCmpBrIsClosureWithTargetInst::ClosureTargetIdx)),
+      "closure target branch must refer to a Function");
+  return visitCondBranchLikeInst(Inst);
+}
+
 bool Verifier::visitHBCCmpBrTypeOfIsInst(const HBCCmpBrTypeOfIsInst &Inst) {
   AssertIWithMsg(
       Inst,

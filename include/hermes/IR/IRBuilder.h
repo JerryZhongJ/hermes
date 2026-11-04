@@ -571,6 +571,9 @@ class IRBuilder {
 
   TypeOfInst *createTypeOfInst(Value *input);
   TypeOfIsInst *createTypeOfIsInst(Value *input, LiteralTypeOfIsTypes *types);
+  IsClosureWithTargetInst *createIsClosureWithTargetInst(
+      Value *value,
+      Value *expectedTarget);
 
   UnaryOperatorInst *createUnaryOperatorInst(
       Value *value,
@@ -719,6 +722,11 @@ class IRBuilder {
   HBCCmpBrTypeOfIsInst *createHBCCmpBrTypeOfIsInst(
       Value *arg,
       LiteralTypeOfIsTypes *types,
+      BasicBlock *trueBlock,
+      BasicBlock *falseBlock);
+  HBCCmpBrIsClosureWithTargetInst *createHBCCmpBrIsClosureWithTargetInst(
+      Value *argument,
+      Function *target,
       BasicBlock *trueBlock,
       BasicBlock *falseBlock);
 

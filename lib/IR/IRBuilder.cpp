@@ -882,6 +882,15 @@ TypeOfInst *IRBuilder::createTypeOfInst(Value *input) {
   return inst;
 }
 
+IsClosureWithTargetInst *IRBuilder::createIsClosureWithTargetInst(
+    Value *value,
+    Value *expectedTarget) {
+  auto *inst =
+      new IsClosureWithTargetInst(value, expectedTarget, getEmptySentinel());
+  insert(inst);
+  return inst;
+}
+
 TypeOfIsInst *IRBuilder::createTypeOfIsInst(
     Value *input,
     LiteralTypeOfIsTypes *types) {
@@ -1240,6 +1249,18 @@ HBCCompareBranchInst *IRBuilder::createHBCCompareBranchInst(
     BasicBlock *falseBlock) {
   auto *inst =
       new HBCCompareBranchInst(kind, left, right, trueBlock, falseBlock);
+  insert(inst);
+  return inst;
+}
+
+HBCCmpBrIsClosureWithTargetInst *
+IRBuilder::createHBCCmpBrIsClosureWithTargetInst(
+    Value *argument,
+    Function *target,
+    BasicBlock *trueBlock,
+    BasicBlock *falseBlock) {
+  auto *inst = new HBCCmpBrIsClosureWithTargetInst(
+      argument, target, trueBlock, falseBlock);
   insert(inst);
   return inst;
 }

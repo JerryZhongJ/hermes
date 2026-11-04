@@ -39,6 +39,7 @@ add_hermes_library(hermesOptimizer
 )
 
 add_hermes_library(hermesFrontend
+  IRGen/AnnotationLoader.cpp
   IRGen/IRGen.cpp
   IRGen/ESTreeIRGen.cpp IRGen/ESTreeIRGen.h
   IRGen/ESTreeIRGen-expr.cpp

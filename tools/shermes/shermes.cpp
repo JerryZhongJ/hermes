@@ -290,6 +290,17 @@ static cl::opt<std::string> ExportedUnit(
         "When this is specified, no main function will be produced."),
     cl::cat(CompilerCategory));
 
+static cl::opt<std::string> CallgraphFile(
+    "callgraph-file",
+    cl::desc(
+        "JSON file with monomorphic callsite predictions (one source file)"),
+    cl::cat(CompilerCategory));
+static cl::alias AnnotationFile(
+    "annotation-file",
+    cl::desc("Alias for -callgraph-file"),
+    cl::aliasopt(CallgraphFile),
+    cl::cat(CompilerCategory));
+
 cl::opt<bool> DumpBetweenPasses(
     "Xdump-between-passes",
     cl::init(false),
@@ -937,6 +948,17 @@ bool compileFromCommandLineOptions() {
   std::shared_ptr<Context> context = createContext();
   if (!context)
     return false;
+  if (!cli::CallgraphFile.empty()) {
+    if (cli::InputFilenames.size() != 1) {
+      llvh::errs()
+          << "error: -callgraph-file requires exactly one source file\n";
+      return false;
+    }
+    context->setLazyCompilation(false);
+    if (!context->getCallsiteAnnotations().loadFromFile(
+            cli::CallgraphFile, context->getSourceErrorManager()))
+      return false;
+  }
 
   // A list of parsed global definition files.
   DeclarationFileListTy declFileList;

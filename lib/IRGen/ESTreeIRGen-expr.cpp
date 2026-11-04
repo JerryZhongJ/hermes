@@ -1060,6 +1060,11 @@ Value *ESTreeIRGen::emitCall(
         callInst->setType(flowTypeToIRType(typedFunc->getReturnType()));
       }
     }
+    if (auto prediction = Mod->getContext().getCallsiteAnnotations().lookup(
+            call->getSourceRange(),
+            Mod->getContext().getSourceErrorManager())) {
+      return emitCallDispatcher(callInst, *prediction);
+    }
     return callInst;
   }
 
@@ -3415,7 +3420,14 @@ Value *ESTreeIRGen::genNewExpr(ESTree::NewExpressionNode *N) {
     CallInst::ArgumentList args;
     emitTypedCallArguments(N->_arguments, /* offset */ 0, args);
     auto *thisArg = Builder.createCreateThisInst(callee, callee);
-    auto *res = Builder.createCallInst(callee, callee, thisArg, args);
+    auto *call = Builder.createCallInst(callee, callee, thisArg, args);
+    Value *res = call;
+    if (auto prediction = Mod->getContext().getCallsiteAnnotations().lookup(
+            N->getSourceRange(), Mod->getContext().getSourceErrorManager())) {
+      // Share the original allocation and new.target with both calls. Only the
+      // call is dispatched; constructor-return selection stays after the merge.
+      res = emitCallDispatcher(call, *prediction);
+    }
     return Builder.createGetConstructedObjectInst(thisArg, res);
   }
 

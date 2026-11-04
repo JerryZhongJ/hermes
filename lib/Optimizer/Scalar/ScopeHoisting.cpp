@@ -90,6 +90,8 @@ static bool hoistFunctionToTopLevel(Function *F) {
         continue;
       BCI->setEnvironment(builder.getEmptySentinel());
       changed = true;
+    } else if (llvh::isa<IsClosureWithTargetInst>(U)) {
+      // Code identity checks do not depend on the function's parent scope.
     } else if (llvh::isa<CreateThisInst>(U)) {
       // Do nothing, CreateThisInst is not affected by the parent scope.
     } else {
@@ -194,6 +196,8 @@ static bool tryHoistFunction(Function *F) {
       builder.setInsertionPoint(BCI);
       BCI->setEnvironment(builder.createResolveScopeInst(
           newParentVarScope, oldParentVarScope, env));
+    } else if (llvh::isa<IsClosureWithTargetInst>(U)) {
+      // Code identity checks do not depend on the function's parent scope.
     } else if (llvh::isa<CreateThisInst>(U)) {
       // Do nothing, CreateThisInst is not affected by the parent scope.
     } else {

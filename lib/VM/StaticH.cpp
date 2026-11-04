@@ -64,6 +64,14 @@ extern "C" void _sh_throw_register_stack_overflow(SHRuntime *shr) {
   _sh_throw_current(shr);
 }
 
+extern "C" bool _sh_ljs_is_closure_with_target(
+    SHLegacyValue value,
+    NativeJSFunctionPtr expectedTarget) {
+  auto *function =
+      dyn_vmcast_or_null<NativeJSFunction>(HermesValue::fromRaw(value.raw));
+  return function && function->getFunctionPtr() == expectedTarget;
+}
+
 extern "C" void _sh_check_native_stack_overflow(SHRuntime *shr) {
   Runtime &runtime = getRuntime(shr);
   bool overflowing = runtime.isStackOverflowing();

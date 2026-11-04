@@ -12,6 +12,7 @@ set(BCSources
   TestHelpers.cpp
   HBC.cpp
   DebugInfo.cpp
+  ../../test/specialize-call/LowerCondBranchTest.cpp
   )
 
 add_hermes_unittest(HermesBCGenTests

@@ -132,6 +132,7 @@ set(source_files
   JSLib/WeakSet.cpp
   JSLib/FinalizationRegistry.cpp
   JSLib/print.cpp
+  JSLib/read.cpp
   JSLib/eval.cpp
   JSLib/escape.cpp
   JSLib/require.cpp

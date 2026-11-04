@@ -36,7 +36,7 @@ function backwards_branch() {
 // CHECK-NEXT:       ReturnInst undefined: undefined
 // CHECK-NEXT:function_end
 
-// CHECK:function backwards_branch(): undefined [noReturn]
+// CHECK:function backwards_branch(): any [noReturn]
 // CHECK-NEXT:%BB0:
 // CHECK-NEXT:       BranchInst %BB1
 // CHECK-NEXT:%BB1:

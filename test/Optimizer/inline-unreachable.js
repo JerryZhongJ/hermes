@@ -45,7 +45,7 @@ function main() {
 // CHECK-NEXT:       ReturnInst %0: object
 // CHECK-NEXT:function_end
 
-// CHECK:function retval(): undefined [noReturn]
+// CHECK:function retval(): any [noReturn]
 // CHECK-NEXT:%BB0:
 // CHECK-NEXT:       ThrowInst 1: number
 // CHECK-NEXT:function_end

@@ -407,6 +407,9 @@ CallResult<HermesValue> directEval(
     const CodeBlock *codeBlock,
     bool singleFunction = false);
 
+/// Read a file as UTF-8 text, or as a Uint8Array when mode is "binary".
+CallResult<HermesValue> read(void *, Runtime &runtime);
+
 /// ES10 23.1.1.2 AddEntriesFromIterable
 /// Calls a callback with each pair of [key, value] from an iterable.
 /// \param target the object to which to add the entries

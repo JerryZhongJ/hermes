@@ -283,6 +283,14 @@ void analyzeCreateCallable(BaseCreateCallableInst *create) {
         continue;
       }
 
+      if (auto *check = llvh::dyn_cast<IsClosureWithTargetInst>(closureUser)) {
+        assert(check->getArgument() == closureInst && "unexpected operand");
+        if (isAlwaysClosure)
+          check->setTarget(F);
+        // Reading code identity does not let the closure escape.
+        continue;
+      }
+
       TypeContext &tc = builder.getTypeContext();
       // UnionNarrowTrustedInst is a cast, the result is the same as its input.
       // That means we can add it to the worklist to follow it.
@@ -437,6 +445,11 @@ void analyzeFunctionCallsites(Function *F) {
       assert(
           GCSI->getFunctionCode() == F &&
           "invalid use of Function as operand of GetClosureScopeInst");
+      continue;
+    }
+
+    if (llvh::isa<IsClosureWithTargetInst>(user)) {
+      // A code identity check does not expose or call the target function.
       continue;
     }
 

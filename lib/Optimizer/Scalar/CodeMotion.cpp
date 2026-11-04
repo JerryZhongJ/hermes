@@ -24,6 +24,125 @@ STATISTIC(NumHoistedCond, "Number of instructions hoisted from conditionals");
 STATISTIC(NumHoistedLoop, "Number of instructions hoisted from loops");
 STATISTIC(NumSunk, "Number of instructions sunk");
 
+/// Prove that every possible value of \p value with type \p allowedType is a
+/// closure with the code and nonempty environment expected by \p scope.
+/// In particular, a frame load can be unconditional even when its closure was
+/// created in another function and its environment is unavailable locally.
+/// Follow casts without losing their type restrictions (e.g. a preceding
+/// ThrowIf can exclude an uninitialized frame value). Bound the traversal so
+/// cyclic phis/stores and large value graphs conservatively fail the proof.
+static bool isKnownClosureWithScope(
+    Value *value,
+    GetClosureScopeInst *scope,
+    Type allowedType,
+    unsigned &budget) {
+  if (!budget)
+    return false;
+  --budget;
+  auto &tc = scope->getModule()->getTypeContext();
+  allowedType = tc.intersectTy(allowedType, value->getType());
+  if (allowedType == Type::createNoType())
+    return true;
+
+  if (auto *create = llvh::dyn_cast<BaseCreateCallableInst>(value)) {
+    return create->getFunctionCode() == scope->getFunctionCode() &&
+        create->getVarScope() == scope->getVariableScope() &&
+        !llvh::isa<EmptySentinel>(create->getScope());
+  }
+  if (auto *mov = llvh::dyn_cast<MovInst>(value))
+    return isKnownClosureWithScope(
+        mov->getSingleOperand(), scope, allowedType, budget);
+  if (auto *narrow = llvh::dyn_cast<UnionNarrowTrustedInst>(value)) {
+    return isKnownClosureWithScope(
+        narrow->getSingleOperand(), scope, allowedType, budget);
+  }
+  if (auto *cast = llvh::dyn_cast<CheckedTypeCastInst>(value))
+    return isKnownClosureWithScope(
+        cast->getCheckedValue(), scope, allowedType, budget);
+  if (auto *check = llvh::dyn_cast<ThrowIfInst>(value))
+    return isKnownClosureWithScope(
+        check->getCheckedValue(), scope, allowedType, budget);
+  if (auto *phi = llvh::dyn_cast<PhiInst>(value)) {
+    if (!phi->getNumEntries())
+      return false;
+    for (unsigned i = 0, e = phi->getNumEntries(); i != e; ++i)
+      if (!isKnownClosureWithScope(
+              phi->getEntry(i).first, scope, allowedType, budget))
+        return false;
+    return true;
+  }
+  if (auto *load = llvh::dyn_cast<LoadFrameInst>(value)) {
+    bool hasStore = false;
+    for (auto *user : load->getLoadVariable()->getUsers()) {
+      if (llvh::isa<LoadFrameInst>(user))
+        continue;
+      auto *store = llvh::dyn_cast<StoreFrameInst>(user);
+      if (!store ||
+          !isKnownClosureWithScope(
+              store->getValue(), scope, allowedType, budget))
+        return false;
+      hasStore = true;
+    }
+    return hasStore;
+  }
+  return false;
+}
+
+/// A matching guard proves that the environment can be read at \p location
+/// only if its successful edge dominates that location. Requiring a single
+/// predecessor of the true destination avoids mistaking a merge block for a
+/// guarded region. Testing whether the predicate itself dominates is not
+/// enough.
+static bool isClosureScopeGuardedAt(
+    GetClosureScopeInst *scope,
+    Instruction *location,
+    const DominanceInfo &dominance) {
+  auto isGuarded =
+      [&](Instruction *branch, BasicBlock *trueDest, BasicBlock *falseDest) {
+        return trueDest != falseDest && pred_count(trueDest) == 1 &&
+            dominance.properlyDominates(branch->getParent(), trueDest) &&
+            dominance.dominates(trueDest, location->getParent());
+      };
+  for (auto *user : scope->getClosure()->getUsers()) {
+    if (auto *check = llvh::dyn_cast<IsClosureWithTargetInst>(user)) {
+      if (check->getClosureTarget() != scope->getFunctionCode())
+        continue;
+      for (auto *checkUser : check->getUsers()) {
+        auto *branch = llvh::dyn_cast<CondBranchInst>(checkUser);
+        if (branch && branch->getCondition() == check &&
+            isGuarded(branch, branch->getTrueDest(), branch->getFalseDest()))
+          return true;
+      }
+    } else if (
+        auto *branch = llvh::dyn_cast<HBCCmpBrIsClosureWithTargetInst>(user)) {
+      if (branch->getClosureTarget() == scope->getFunctionCode() &&
+          isGuarded(branch, branch->getTrueDest(), branch->getFalseDest()))
+        return true;
+    }
+  }
+  return false;
+}
+
+/// Respect Unhoistable unless the GetClosureScope precondition can be proved
+/// at the destination. Absence of a recognizable guard is not a safety proof.
+static bool canHoistTo(
+    Instruction *inst,
+    Instruction *location,
+    const DominanceInfo &dominance) {
+  if (!inst->getSideEffect().getUnhoistable())
+    return true;
+  auto *scope = llvh::dyn_cast<GetClosureScopeInst>(inst);
+  if (!scope)
+    return false;
+  unsigned budget = 32;
+  return isKnownClosureWithScope(
+             scope->getClosure(),
+             scope,
+             scope->getClosure()->getType(),
+             budget) ||
+      isClosureScopeGuardedAt(scope, location, dominance);
+}
+
 /// Search the \p searchBudget instructions following \p copy in search of
 /// instructions that are identical to \p I and can be hoisted. Stop the search
 /// on any optimization barrier.
@@ -58,8 +177,11 @@ static Instruction *findIdenticalInWindow(
 
 /// Check whether \p inst can be hoisted out of its basic block.
 /// \returns true if \p inst is safe to hoist.
-static inline bool canHoistFromCondBranch(Instruction *inst) {
-  if (inst->getSideEffect().getUnhoistable())
+static inline bool canHoistFromCondBranch(
+    Instruction *inst,
+    CondBranchInst *branch,
+    const DominanceInfo &dominance) {
+  if (!canHoistTo(inst, branch, dominance))
     return false;
   // Terminators and instructions that need to be first should not be hoisted.
   return !(
@@ -69,7 +191,7 @@ static inline bool canHoistFromCondBranch(Instruction *inst) {
 
 /// Try to hoist instructions from both sides of the branch.
 /// \returns true if some instructions were hoisted.
-static bool hoistCBI(CondBranchInst *CBI) {
+static bool hoistCBI(CondBranchInst *CBI, const DominanceInfo &dominance) {
   // Don't hoist instructions across conditional branches that can throw.
   if (CBI->getSideEffect().mayReadOrWorse())
     return false;
@@ -87,7 +209,8 @@ static bool hoistCBI(CondBranchInst *CBI) {
     Instruction *I0 = &*BB0->begin();
     Instruction *I1 = &*BB1->begin();
 
-    if (!(canHoistFromCondBranch(I0) && canHoistFromCondBranch(I1)))
+    if (!(canHoistFromCondBranch(I0, CBI, dominance) &&
+          canHoistFromCondBranch(I1, CBI, dominance)))
       return changed;
 
     Instruction *LHS;
@@ -125,7 +248,7 @@ static bool canHoistFromLoop(
     Instruction *inst,
     Instruction *branchInst,
     const DominanceInfo &dominance) {
-  if (inst->getSideEffect().getUnhoistable())
+  if (!canHoistTo(inst, branchInst, dominance))
     return false;
   // Check whether the instruction is pure, and whether it has restrictions on
   // where it can be placed within a block.
@@ -282,16 +405,17 @@ static bool sinkInstructionsInBlock(
 bool CodeMotion::runOnFunction(Function *F) {
   bool changed = false;
   auto PO = postOrderAnalysis(F);
+  // Hoisting does not change the CFG, so this tree remains valid throughout.
+  DominanceInfo dominance(F);
 
   for (auto &BB : PO) {
     auto *term = BB->getTerminator();
 
     if (auto *CBI = llvh::dyn_cast<CondBranchInst>(term)) {
-      changed |= hoistCBI(CBI);
+      changed |= hoistCBI(CBI, dominance);
     }
   }
 
-  DominanceInfo dominance(F);
   LoopAnalysis loops(F, dominance);
 
   // Scan the function in post order (from end to start) and:

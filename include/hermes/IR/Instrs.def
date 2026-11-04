@@ -45,6 +45,7 @@ END_VALUE(UnaryOperatorInst)
 
 DEF_VALUE(TypeOfInst, Instruction)
 DEF_VALUE(TypeOfIsInst, Instruction)
+DEF_VALUE(IsClosureWithTargetInst, Instruction)
 DEF_VALUE(AddEmptyStringInst, Instruction)
 DEF_VALUE(ToPropertyKeyInst, Instruction)
 DEF_VALUE(AsNumberInst, Instruction)
@@ -214,6 +215,7 @@ END_TERMINATOR(BaseSwitchImmInst)
 TERMINATOR(SaveAndYieldInst, TerminatorInst)
 
 TERMINATOR(HBCCmpBrTypeOfIsInst, TerminatorInst)
+TERMINATOR(HBCCmpBrIsClosureWithTargetInst, TerminatorInst)
 MARK_LAST(TerminatorInst)
 
 MARK_FIRST(BaseCallInst, Instruction)

@@ -1,0 +1,22 @@
+# RUN: echo 'not-json' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=JSON
+# RUN: (! %shermes -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=JSON
+# RUN: echo '{}' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=ARRAY
+# RUN: echo '[{"callsite":"0:1-1:2","target_function":"1:1-1:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=RANGE
+# RUN: echo '[{"callsite":"9:32-9:36","target_function":"1:1-1:2"},{"callsite":"9:32-9:36","target_function":"2:1-2:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=CONFLICT
+# RUN: echo '[{"callsite":"9:32-9:36","target_function":"999:1-999:2"}]' > %t.json
+# RUN: %hermes -O0 -verify-ir -callgraph-file=%t.json %S/Inputs/call-specialization.js 2>&1 | %FileCheck %s --check-prefix=MISSING
+# RUN: %shermes -O0 -verify-ir -callgraph-file=%t.json -exec %S/Inputs/call-specialization.js 2>&1 | %FileCheck %s --check-prefix=MISSING
+# RUN: echo '[]' > %t.json
+# RUN: %hermesc -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=EMPTY --implicit-check-not=IsClosureWithTarget
+
+# JSON: invalid callgraph JSON
+# ARRAY: callgraph must be an array
+# RANGE: callgraph entries require callsite and target_function ranges
+# CONFLICT: callgraph has conflicting targets for a callsite
+# MISSING: callgraph target does not identify a unique function; ignoring prediction
+# MISSING: 42
+# EMPTY: function global

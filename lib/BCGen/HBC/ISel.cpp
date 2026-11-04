@@ -40,6 +40,15 @@ void HVMRegisterAllocator::allocateCallInst(BaseCallInst *I) {
 
 namespace {
 
+/// Do not fuse across spill moves: the argument must remain live to the branch.
+bool fuseClosureCheck(IsClosureWithTargetInst *check) {
+  if (check->getUsers().size() != 1)
+    return false;
+  auto *branch = llvh::dyn_cast<CondBranchInst>(check->getUsers().front());
+  return branch && branch->getParent() == check->getParent() &&
+      &*std::next(check->getIterator()) == branch;
+}
+
 STATISTIC(NumJumpPass, "Number of passes to resolve all jump targets");
 STATISTIC(
     NumUncachedNodes,
@@ -1620,6 +1629,19 @@ void HBCISel::generateResumeGeneratorInst(
 }
 
 void HBCISel::generateCondBranchInst(CondBranchInst *Inst, BasicBlock *next) {
+  if (auto *check =
+          llvh::dyn_cast<IsClosureWithTargetInst>(Inst->getCondition());
+      check && fuseClosureCheck(check)) {
+    registerLongJump(
+        BCFGen_->emitJmpNotClosureWithTarget(
+            0,
+            encodeValue(check->getArgument()),
+            BCFGen_->getFunctionID(check->getClosureTarget())),
+        Inst->getFalseDest());
+    if (next != Inst->getTrueDest())
+      registerLongJump(BCFGen_->emitJmpLong(0), Inst->getTrueDest());
+    return;
+  }
   auto condReg = encodeValue(Inst->getCondition());
 
   BasicBlock *trueBlock = Inst->getTrueDest();
@@ -1753,6 +1775,30 @@ void HBCISel::generateGetPNamesInst(GetPNamesInst *Inst, BasicBlock *next) {
     registerLongJump(loc, onSomeBlock);
   }
 }
+void HBCISel::generateHBCCmpBrIsClosureWithTargetInst(
+    HBCCmpBrIsClosureWithTargetInst *Inst,
+    BasicBlock *next) {
+  registerLongJump(
+      BCFGen_->emitJmpNotClosureWithTarget(
+          0,
+          encodeValue(Inst->getArgument()),
+          BCFGen_->getFunctionID(Inst->getClosureTarget())),
+      Inst->getFalseDest());
+  if (next != Inst->getTrueDest())
+    registerLongJump(BCFGen_->emitJmpLong(0), Inst->getTrueDest());
+}
+
+void HBCISel::generateIsClosureWithTargetInst(
+    IsClosureWithTargetInst *Inst,
+    BasicBlock *next) {
+  if (fuseClosureCheck(Inst))
+    return;
+  BCFGen_->emitIsClosureWithTarget(
+      encodeValue(Inst),
+      encodeValue(Inst->getArgument()),
+      BCFGen_->getFunctionID(Inst->getClosureTarget()));
+}
+
 void HBCISel::generateHBCCmpBrTypeOfIsInst(
     HBCCmpBrTypeOfIsInst *Inst,
     BasicBlock *next) {

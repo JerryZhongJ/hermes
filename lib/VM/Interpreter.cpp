@@ -3063,6 +3063,28 @@ tailCall:
         DISPATCH;
       }
 
+      CASE(IsClosureWithTarget) {
+        auto *function =
+            dyn_vmcast_or_null<JSFunction>(O2REG(IsClosureWithTarget));
+        O1REG(IsClosureWithTarget) = HermesValue::encodeBoolValue(
+            function &&
+            function->getRuntimeModule() == curCodeBlock->getRuntimeModule() &&
+            function->getCodeBlock()->getFunctionID() ==
+                ip->iIsClosureWithTarget.op3);
+        ip = NEXTINST(IsClosureWithTarget);
+        DISPATCH;
+      }
+      CASE(JmpNotClosureWithTarget) {
+        auto *function =
+            dyn_vmcast_or_null<JSFunction>(O2REG(JmpNotClosureWithTarget));
+        bool matches = function &&
+            function->getRuntimeModule() == curCodeBlock->getRuntimeModule() &&
+            function->getCodeBlock()->getFunctionID() ==
+                ip->iJmpNotClosureWithTarget.op3;
+        ip = matches ? NEXTINST(JmpNotClosureWithTarget)
+                     : IPADD(ip->iJmpNotClosureWithTarget.op1);
+        DISPATCH;
+      }
       CASE(TypeOfIs) {
         TypeOfIsTypes types(ip->iTypeOfIs.op3);
         O1REG(TypeOfIs) =

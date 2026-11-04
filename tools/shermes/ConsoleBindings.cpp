@@ -342,6 +342,25 @@ static void initHermesCLIBindings(
   hrt.global().setProperty(hrt, "hermescli", std::move(hermescliObj));
 }
 
+/// Match the benchmark shell's monotonic, high-resolution timer.
+static void initPerformanceBindings(facebook::jsi::Runtime &rt) {
+  facebook::jsi::Object performance{rt};
+  auto nowFn = facebook::jsi::Function::createFromHostFunction(
+      rt,
+      facebook::jsi::PropNameID::forAscii(rt, "now"),
+      0,
+      [](facebook::jsi::Runtime &,
+         const facebook::jsi::Value &,
+         const facebook::jsi::Value *,
+         size_t) -> facebook::jsi::Value {
+        auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch());
+        return facebook::jsi::Value((double)us.count() / 1000.0);
+      });
+  performance.setProperty(rt, "now", nowFn);
+  rt.global().setProperty(rt, "performance", performance);
+}
+
 /// The JS library that implements the event loop.
 static const char *s_jslib =
 #include "ConsoleBindings.js.inc"
@@ -357,6 +376,7 @@ extern "C" SHERMES_EXPORT SHConsoleContext *init_console_bindings(
   using namespace facebook;
   auto &hrt = *_sh_get_hermes_runtime(shr);
   initTest262Bindings(hrt);
+  initPerformanceBindings(hrt);
 
   auto consoleContext = std::make_unique<SHConsoleContext>(
       hrt.evaluateJavaScript(

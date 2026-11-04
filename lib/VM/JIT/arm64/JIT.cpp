@@ -389,6 +389,8 @@ JITCompiledFunctionPtr JITContext::Compiler::compileCodeBlockImpl() {
   }
 
 EMIT_UNIMPLEMENTED(AsyncBreakCheck)
+EMIT_UNIMPLEMENTED(IsClosureWithTarget)
+EMIT_UNIMPLEMENTED(JmpNotClosureWithTarget)
 
 #undef EMIT_UNIMPLEMENTED
 

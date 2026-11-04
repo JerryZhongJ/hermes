@@ -10,6 +10,7 @@
 
 #include "hermes/ADT/StringSetVector.h"
 #include "hermes/AST/Config.h"
+#include "hermes/IRGen/AnnotationLoader.h"
 #include "hermes/Parser/PreParser.h"
 #include "hermes/Regex/RegexSerialization.h"
 #include "hermes/Support/Allocator.h"
@@ -217,6 +218,8 @@ class Context {
   /// A reference to the manager which we are using.
   SourceErrorManager &sm_;
 
+  AnnotationLoader callsiteAnnotations_;
+
   /// Convenient storage of "keyword" identifiers used by various part of the
   /// infrastructure.
   Keywords kw_;
@@ -364,6 +367,10 @@ class Context {
 
   SourceErrorManager &getSourceErrorManager() {
     return sm_;
+  }
+
+  AnnotationLoader &getCallsiteAnnotations() {
+    return callsiteAnnotations_;
   }
 
   const SourceErrorManager &getSourceErrorManager() const {

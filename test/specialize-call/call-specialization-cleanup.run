@@ -1,0 +1,9 @@
+# RUN: %hermesc -O0 -dump-ir -callgraph-file=%S/Inputs/call-specialization-cleanup.json %S/Inputs/call-specialization-cleanup.js | %FileCheck %s --check-prefix=BEFORE
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization-cleanup.json %S/Inputs/call-specialization-cleanup.js | %FileCheck %s --check-prefix=AFTER --implicit-check-not=IsClosureWithTarget --implicit-check-not=CondBranchInst --implicit-check-not=PhiInst
+# RUN: %hermes -O -verify-ir -callgraph-file=%S/Inputs/call-specialization-cleanup.json %S/Inputs/call-specialization-cleanup.js | %FileCheck %s --check-prefix=OUT
+# RUN: %shermes -O -verify-ir -exec -callgraph-file=%S/Inputs/call-specialization-cleanup.json %S/Inputs/call-specialization-cleanup.js | %FileCheck %s --check-prefix=OUT
+
+# BEFORE: IsClosureWithTargetInst
+# BEFORE: IsClosureWithTargetInst
+# AFTER: function global
+# OUT: 2 3

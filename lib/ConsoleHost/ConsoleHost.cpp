@@ -32,6 +32,7 @@
 
 #include "jsi/jsi.h"
 
+#include <chrono>
 #include <queue>
 
 namespace hermes {
@@ -47,6 +48,13 @@ ConsoleHostContext::ConsoleHostContext(vm::Runtime &runtime) {
 /// Raises an uncatchable quit exception.
 static vm::CallResult<vm::HermesValue> quit(void *, vm::Runtime &runtime) {
   return runtime.raiseQuitError();
+}
+
+/// Monotonic milliseconds for benchmark timing, matching the SH shell.
+static vm::CallResult<vm::HermesValue> performanceNow(void *, vm::Runtime &) {
+  const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+  return vm::HermesValue::encodeUntrustedNumberValue(
+      std::chrono::duration<double, std::milli>(elapsed).count());
 }
 
 #ifdef HERMES_ENABLE_NAPI
@@ -564,6 +572,29 @@ void installConsoleBindings(
   // Define the 'quit' function.
   defineGlobalFunc(
       vm::Predefined::getSymbolID(vm::Predefined::quit), quit, nullptr, 0);
+
+  // This intentionally supplies only performance.now(), not the browser's
+  // Performance API. Keep interval timing consistent between HBC and SH.
+  {
+    auto symbol = [&](const char *name) {
+      return runtime
+          .ignoreAllocationFailure(runtime.getIdentifierTable().getSymbolHandle(
+              runtime, llvh::createASCIIRef(name)))
+          .get();
+    };
+    auto performance = runtime.makeHandle(vm::JSObject::create(runtime));
+    auto nowName = symbol("now");
+    auto now = vm::NativeFunction::create(
+        runtime, nullptr, performanceNow, nowName, 0);
+    runtime.ignoreAllocationFailure(vm::JSObject::defineOwnProperty(
+        performance, runtime, nowName, normalDPF, now));
+    runtime.ignoreAllocationFailure(vm::JSObject::defineOwnProperty(
+        runtime.getGlobal(),
+        runtime,
+        symbol("performance"),
+        normalDPF,
+        performance));
+  }
 
 #ifdef HERMES_ENABLE_NAPI
   // Define 'gc_()' — triggers a full garbage collection.

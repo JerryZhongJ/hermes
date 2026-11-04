@@ -1,0 +1,18 @@
+# RUN: %hermesc -O -verify-ir -dump-lir -callgraph-file=%S/Inputs/call-specialization-loop.json %S/Inputs/call-specialization-loop.js | %FileCheck %s --check-prefix=IR
+# RUN: %hermes -O -verify-ir -callgraph-file=%S/Inputs/call-specialization-loop.json %S/Inputs/call-specialization-loop.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %shermes -O -verify-ir -exec -callgraph-file=%S/Inputs/call-specialization-loop.json %S/Inputs/call-specialization-loop.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+# RUN: %hermes -O4 -verify-ir -callgraph-file=%S/Inputs/call-specialization-loop.json %S/Inputs/call-specialization-loop.js | %FileCheck %s --check-prefix=OUT --match-full-lines
+
+# Reading the expected closure's environment must stay below the guard. A
+# loop-invariant callee can instead be a native function, a different closure,
+# a proxy or a non-callable value on the fallback path.
+# IR-LABEL: function loop(
+# IR-NOT: GetClosureScopeInst
+# IR: HBCCmpBrIsClosureWithTargetInst
+# IR: GetClosureScopeInst {{.*}} %target(): functionCode
+
+# OUT: 33 63
+# OUT-NEXT: 3 6
+# OUT-NEXT: 93 3
+# OUT-NEXT: 0
+# OUT-NEXT: TypeError

@@ -1946,6 +1946,16 @@ class InstrGen {
   void generateSwitchInst(SwitchInst &inst) {
     hermes_fatal("SwitchInst should have been lowered");
   }
+  void generateIsClosureWithTargetInst(IsClosureWithTargetInst &inst) {
+    os_.indent(2);
+    generateRegister(inst);
+    os_ << " = _sh_ljs_bool(_sh_ljs_is_closure_with_target(";
+    generateValue(*inst.getArgument());
+    os_ << ", &";
+    moduleGen_.nativeFunctionTable.generateFunctionLabel(
+        inst.getClosureTarget(), os_);
+    os_ << "));\n";
+  }
   void generateCondBranchInst(CondBranchInst &inst) {
     os_.indent(2);
     os_ << "if(";
@@ -2017,6 +2027,10 @@ class InstrGen {
     unimplemented(inst);
   }
   void generateHBCCmpBrTypeOfIsInst(HBCCmpBrTypeOfIsInst &inst) {
+    unimplemented(inst);
+  }
+  void generateHBCCmpBrIsClosureWithTargetInst(
+      HBCCmpBrIsClosureWithTargetInst &inst) {
     unimplemented(inst);
   }
   void generateUIntSwitchImmInst(UIntSwitchImmInst &inst) {

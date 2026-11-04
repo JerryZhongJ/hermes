@@ -1079,6 +1079,15 @@ class InstSimplifyImpl {
     if (llvh::isa<StringConcatInst>(I))
       return simplifyStringConcat(llvh::cast<StringConcatInst>(I));
     switch (I->getKind()) {
+      case ValueKind::IsClosureWithTargetInstKind: {
+        auto *check = cast<IsClosureWithTargetInst>(I);
+        if (auto *target = llvh::dyn_cast<Function>(check->getTarget()))
+          return builder_.getLiteralBool(target == check->getClosureTarget());
+        if (!builder_.getTypeContext().canBeObject(
+                check->getArgument()->getType()))
+          return builder_.getLiteralBool(false);
+        return nullptr;
+      }
       case ValueKind::AsNumberInstKind:
         return simplifyAsNumber(cast<AsNumberInst>(I));
       case ValueKind::AsNumericInstKind:

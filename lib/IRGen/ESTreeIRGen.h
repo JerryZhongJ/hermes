@@ -536,6 +536,11 @@ class ESTreeIRGen {
   ESTree::Node *Root;
   /// The IRBuilder we use to construct the module.
   IRBuilder Builder;
+
+  // Guards and dispatchers are emitted with the call. Their expected targets
+  // are filled after the compilation queue has generated all IR Functions.
+  std::map<IsClosureWithTargetInst *, AnnotationLoader::Range>
+      predictedTargets_;
   /// This points to the current function's context. It is saved and restored
   /// whenever we enter a nested function.
   FunctionContext *functionContext_{};
@@ -1987,6 +1992,9 @@ class ESTreeIRGen {
 
   /// Run all tasks in the compilation queue until it is empty.
   void drainCompilationQueue();
+
+  Value *emitCallDispatcher(CallInst *call, AnnotationLoader::Range prediction);
+  void resolveCallTargets();
 
   /// \return the customData field of \p lexScope, casted to VariableScope. May
   /// be null.

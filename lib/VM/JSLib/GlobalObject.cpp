@@ -873,6 +873,15 @@ void initGlobalObject(Runtime &runtime, const JSLibFlags &jsLibFlags) {
   // Define the 'print' function.
   defineGlobalFunc(Predefined::getSymbolID(Predefined::print), print, 1);
 
+  // Shell file reader used by the benchmark resource loaders.
+  defineGlobalFunc(
+      runtime.ignoreAllocationFailure(
+          runtime.getIdentifierTable().getSymbolHandle(
+              runtime, llvh::createASCIIRef("read")))
+          .get(),
+      read,
+      2);
+
   // Define the 'eval' function.
   defineGlobalFunc(Predefined::getSymbolID(Predefined::eval), eval, 1);
 

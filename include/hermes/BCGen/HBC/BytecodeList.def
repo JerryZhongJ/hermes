@@ -279,6 +279,9 @@ DEFINE_OPCODE_4(PrivateIsIn, Reg8, Reg8, Reg8, Reg8)
 /// Arg1 = typeof Arg2 is in Arg3 (TypeOfIsTypes, see Typeof.h)
 DEFINE_OPCODE_3(TypeOfIs, Reg8, Reg8, UInt16)
 
+/// Arg1 = Arg2 is a JS closure for function ID Arg3 in the current module.
+DEFINE_OPCODE_3(IsClosureWithTarget, Reg8, Reg8, UInt32)
+
 /// Get an environment (scope) from N levels up relative to the current
 /// function's enclosing environment. 0 retrieves the environment from the
 /// closure, 1 retrieves its parent, etc.
@@ -972,6 +975,9 @@ DEFINE_JUMP_2(JmpUndefined)
 /// Arg2 is the value to test.
 /// Arg3 is the TypeOfIsTypes (see Typeof.h).
 DEFINE_OPCODE_3(JmpTypeOfIs, Addr32, Reg8, UInt16)
+
+/// Jump if Arg2 is not a JS closure for function ID Arg3 in this module.
+DEFINE_OPCODE_3(JmpNotClosureWithTarget, Addr32, Reg8, UInt32)
 
 /// Conditional branches to Arg1 based on Arg2 and Arg3.
 /// The *N branches assume numbers and are illegal for other types.

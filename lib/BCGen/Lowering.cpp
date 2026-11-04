@@ -500,6 +500,21 @@ bool LowerCondBranch::runOnFunction(Function *F) {
       if (!fcompare->hasUsers())
         destroyer.add(fcompare);
       changed = true;
+    } else if (auto *check = llvh::dyn_cast<IsClosureWithTargetInst>(cond)) {
+      // Keep the fusion local even though code identity is an immutable read.
+      if (!check->hasOneUser() || cbInst->getPrevNode() != check)
+        continue;
+      builder.setInsertionPoint(cbInst);
+      builder.setLocation(cbInst->getLocation());
+      auto *branch = builder.createHBCCmpBrIsClosureWithTargetInst(
+          check->getArgument(),
+          check->getClosureTarget(),
+          cbInst->getTrueDest(),
+          cbInst->getFalseDest());
+      cbInst->replaceAllUsesWith(branch);
+      destroyer.add(cbInst);
+      destroyer.add(check);
+      changed = true;
     } else if (auto *typeOfIs = llvh::dyn_cast<TypeOfIsInst>(cond)) {
       builder.setInsertionPoint(cbInst);
       builder.setLocation(cbInst->getLocation());

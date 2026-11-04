@@ -1661,6 +1661,91 @@ void ESTreeIRGen::drainCompilationQueue() {
     compilationQueue_.front()();
     compilationQueue_.pop_front();
   }
+  resolveCallTargets();
+}
+
+Value *ESTreeIRGen::emitCallDispatcher(
+    CallInst *call,
+    AnnotationLoader::Range prediction) {
+  BasicBlock *dispatch = call->getParent();
+  Function *caller = dispatch->getParent();
+  BasicBlock *fast = Builder.createBasicBlock(caller);
+  BasicBlock *slow = Builder.createBasicBlock(caller);
+  BasicBlock *merge = Builder.createBasicBlock(caller);
+
+  // The callee, receiver and arguments have already been evaluated exactly
+  // once. Both branches use these same values and only duplicate the call.
+  Builder.setInsertionPoint(call);
+  auto *check = Builder.createIsClosureWithTargetInst(
+      call->getCallee(), Builder.getEmptySentinel());
+  predictedTargets_[check] = prediction;
+  Builder.createCondBranchInst(check, fast, slow);
+
+  Builder.setInsertionBlock(slow);
+  auto *slowBranch = Builder.createBranchInst(merge);
+  call->moveBefore(slowBranch);
+
+  Builder.setInsertionBlock(fast);
+  llvh::SmallVector<Value *, 16> operands;
+  for (unsigned i = 0; i < call->getNumOperands(); ++i)
+    operands.push_back(static_cast<Instruction *>(call)->getOperand(i));
+  auto *direct = llvh::cast<CallInst>(Builder.cloneInst(call, operands));
+  direct->setCalleeIsAlwaysClosure(Builder.getLiteralBool(true));
+  // The SH backend compiles every JS function to a NativeJSFunction.
+  direct->getAttributesRef(Mod).isNativeJSFunction = true;
+  Builder.createBranchInst(merge);
+
+  Builder.setInsertionBlock(merge);
+  return Builder.createPhiInst({direct, call}, {fast, slow});
+}
+
+void ESTreeIRGen::resolveCallTargets() {
+  if (predictedTargets_.empty())
+    return;
+  auto &sm = Mod->getContext().getSourceErrorManager();
+  using Key = std::pair<unsigned, AnnotationLoader::Range>;
+  std::map<Key, Function *> functions;
+  llvh::SmallVector<IsClosureWithTargetInst *, 16> checks;
+  for (auto &function : *Mod) {
+    // Generator bodies share the wrapper's range but are not callable values.
+    if (function.getDefinitionKind() !=
+            Function::DefinitionKind::GeneratorInner &&
+        function.getDefinitionKind() !=
+            Function::DefinitionKind::GeneratorInnerArrow) {
+      if (auto range =
+              AnnotationLoader::sourceRange(function.getSourceRange(), sm)) {
+        Key key{sm.findBufferIdForLoc(function.getSourceRange().Start), *range};
+        auto result = functions.emplace(key, &function);
+        if (!result.second)
+          result.first->second = nullptr;
+      }
+    }
+    // IRGen may have deleted an unreachable dispatcher. Only inspect live IR.
+    for (auto &block : function)
+      for (auto &inst : block)
+        if (auto *check = llvh::dyn_cast<IsClosureWithTargetInst>(&inst))
+          if (predictedTargets_.count(check))
+            checks.push_back(check);
+  }
+
+  for (auto *check : checks) {
+    auto bufID = sm.findBufferIdForLoc(check->getLocation());
+    auto found = functions.find({bufID, predictedTargets_.at(check)});
+    if (found == functions.end() || !found->second) {
+      sm.warning(
+          Warning::Misc,
+          check->getLocation(),
+          "callgraph target does not identify a unique function; ignoring prediction");
+      check->replaceAllUsesWith(Builder.getLiteralBool(false));
+      check->eraseFromParent();
+      continue;
+    }
+    check->setClosureTarget(found->second);
+    auto *branch = llvh::cast<CondBranchInst>(check->getUsers().front());
+    auto *direct = llvh::cast<CallInst>(&branch->getTrueDest()->front());
+    direct->setTarget(found->second);
+  }
+  predictedTargets_.clear();
 }
 
 } // namespace irgen

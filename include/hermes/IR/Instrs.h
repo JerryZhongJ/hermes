@@ -896,7 +896,11 @@ class GetClosureScopeInst : public BaseScopeInst {
   }
 
   SideEffect getSideEffectImpl() const {
-    return SideEffect{}.setIdempotent();
+    // Inlining can produce this instruction under a closure target check.
+    // A different callee may have no environment. CodeMotion may only hoist
+    // this read when it can prove that the environment is valid at the new
+    // location.
+    return SideEffect{}.setIdempotent().setUnhoistable();
   }
 
   static bool classof(const Value *V) {
@@ -3220,6 +3224,63 @@ class TypeOfIsInst : public Instruction {
   }
 };
 
+/// Checks the closure's code identity, without calling it or inspecting its
+/// environment. Bound functions, proxies, and non-functions do not match.
+class IsClosureWithTargetInst : public Instruction {
+ public:
+  enum { ArgumentIdx, ClosureTargetIdx, TargetIdx };
+
+  // IRGen temporarily uses EmptySentinel for closureTarget. It must be
+  // resolved before the IR is handed to optimizations or either backend.
+  explicit IsClosureWithTargetInst(
+      Value *value,
+      Value *closureTarget,
+      Value *target)
+      : Instruction(ValueKind::IsClosureWithTargetInstKind) {
+    setType(*getInherentTypeImpl());
+    pushOperand(value);
+    pushOperand(closureTarget);
+    pushOperand(target);
+  }
+  explicit IsClosureWithTargetInst(
+      const IsClosureWithTargetInst *src,
+      llvh::ArrayRef<Value *> operands)
+      : Instruction(src, operands) {}
+
+  Value *getArgument() const {
+    return getOperand(ArgumentIdx);
+  }
+  Function *getClosureTarget() const {
+    return llvh::cast<Function>(getOperand(ClosureTargetIdx));
+  }
+  void setClosureTarget(Function *target) {
+    setOperand(target, ClosureTargetIdx);
+  }
+  /// The statically inferred argument's code, or EmptySentinel if unknown.
+  Value *getTarget() const {
+    return getOperand(TargetIdx);
+  }
+  void setTarget(Function *target) {
+    setOperand(target, TargetIdx);
+  }
+  static bool hasOutput() {
+    return true;
+  }
+  static bool isTyped() {
+    return false;
+  }
+  SideEffect getSideEffectImpl() const {
+    // Code identity is immutable and the check is valid for any JS value.
+    return SideEffect{}.setIdempotent();
+  }
+  static llvh::Optional<Type> getInherentTypeImpl() {
+    return Type::createBoolean();
+  }
+  static bool classof(const Value *value) {
+    return value->getKind() == ValueKind::IsClosureWithTargetInstKind;
+  }
+};
+
 class BinaryOperatorInst : public Instruction {
  public:
   // A list of textual representation of the operators above.
@@ -4502,6 +4563,65 @@ class HBCCmpBrTypeOfIsInst : public TerminatorInst {
   static bool classof(const Value *V) {
     ValueKind kind = V->getKind();
     return kind == ValueKind::HBCCmpBrTypeOfIsInstKind;
+  }
+};
+
+/// HBC's fused closure code identity check and conditional branch.
+class HBCCmpBrIsClosureWithTargetInst : public TerminatorInst {
+ public:
+  enum { ArgumentIdx, ClosureTargetIdx, TrueBlockIdx, FalseBlockIdx };
+
+  explicit HBCCmpBrIsClosureWithTargetInst(
+      Value *argument,
+      Function *target,
+      BasicBlock *trueBlock,
+      BasicBlock *falseBlock)
+      : TerminatorInst(ValueKind::HBCCmpBrIsClosureWithTargetInstKind) {
+    setType(Type::createNoType());
+    pushOperand(argument);
+    pushOperand(target);
+    pushOperand(trueBlock);
+    pushOperand(falseBlock);
+  }
+  explicit HBCCmpBrIsClosureWithTargetInst(
+      const HBCCmpBrIsClosureWithTargetInst *src,
+      llvh::ArrayRef<Value *> operands)
+      : TerminatorInst(src, operands) {}
+
+  Value *getArgument() const {
+    return getOperand(ArgumentIdx);
+  }
+  Function *getClosureTarget() const {
+    return llvh::cast<Function>(getOperand(ClosureTargetIdx));
+  }
+  BasicBlock *getTrueDest() const {
+    return llvh::cast<BasicBlock>(getOperand(TrueBlockIdx));
+  }
+  BasicBlock *getFalseDest() const {
+    return llvh::cast<BasicBlock>(getOperand(FalseBlockIdx));
+  }
+  static bool hasOutput() {
+    return false;
+  }
+  static bool isTyped() {
+    return false;
+  }
+  SideEffect getSideEffectImpl() const {
+    return SideEffect::createExecute();
+  }
+  unsigned getNumSuccessorsImpl() const {
+    return 2;
+  }
+  BasicBlock *getSuccessorImpl(unsigned idx) const {
+    assert(idx < 2 && "closure target branch has two successors");
+    return idx == 0 ? getTrueDest() : getFalseDest();
+  }
+  void setSuccessorImpl(unsigned idx, BasicBlock *block) {
+    assert(idx < 2 && "closure target branch has two successors");
+    setOperand(block, TrueBlockIdx + idx);
+  }
+  static bool classof(const Value *value) {
+    return value->getKind() == ValueKind::HBCCmpBrIsClosureWithTargetInstKind;
   }
 };
 

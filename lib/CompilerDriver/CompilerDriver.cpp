@@ -419,6 +419,16 @@ static opt<std::string> InputSourceMap(
     desc("Specify a matching source map for the input JS file"),
     cat(CompilerCategory));
 
+static opt<std::string> CallgraphFile(
+    "callgraph-file",
+    desc("JSON file with monomorphic callsite predictions (one source file)"),
+    cat(CompilerCategory));
+static llvh::cl::alias AnnotationFile(
+    "annotation-file",
+    desc("Alias for -callgraph-file"),
+    llvh::cl::aliasopt(CallgraphFile),
+    cat(CompilerCategory));
+
 static opt<bool> OutputSourceMap(
     "output-source-map",
     desc("Emit a source map to the output filename with .map extension"),
@@ -1090,6 +1100,10 @@ bool validateFlags() {
   }
 
   // Validate flags for more than one input file.
+  if (!cl::CallgraphFile.empty() && cl::InputFilenames.size() != 1)
+    err("-callgraph-file requires exactly one source file.");
+  if (!cl::CallgraphFile.empty() && cl::BytecodeMode)
+    err("-callgraph-file requires JavaScript source input.");
   if (cl::InputFilenames.size() > 1) {
     if (cl::BytecodeMode)
       err("Hermes can only load one bytecode file.");
@@ -1231,6 +1245,10 @@ std::shared_ptr<Context> createContext(
       std::move(resolutionTable),
       std::move(segments));
 
+  if (!cl::CallgraphFile.empty())
+    context->getCallsiteAnnotations().loadFromFile(
+        cl::CallgraphFile, context->getSourceErrorManager());
+
   // Default is non-strict mode, unless it is typed..
   context->setStrictMode((!cl::NonStrictMode && cl::StrictMode) || cl::Typed);
   context->setEnableEval(cl::compilerRuntimeFlags.EnableEval);
@@ -1263,7 +1281,7 @@ std::shared_ptr<Context> createContext(
 
   if (cl::BytecodeFormat != cl::BytecodeFormatKind::HBC ||
       cl::DumpTarget != Execute || cl::OptimizationLevel > cl::OptLevel::Og ||
-      cl::EagerCompilation) {
+      cl::EagerCompilation || !cl::CallgraphFile.empty()) {
     // Make sure nothing is lazy
     context->setLazyCompilation(false);
   } else if (cl::LazyCompilation) {

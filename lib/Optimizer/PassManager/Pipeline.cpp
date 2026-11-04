@@ -67,6 +67,10 @@ void hermes::runFullOptimizationPasses(Module &M) {
   PM.addSimpleStackPromotion();
   PM.addScopeElimination();
   PM.addFunctionAnalysis();
+  // Remove resolved closure checks and their dead call branches before inlining.
+  PM.addInstSimplify();
+  PM.addSimplifyCFG();
+  PM.addDCE();
   PM.addInlining();
   PM.addDCE();
   PM.addObjectMergeNewStores();
@@ -77,6 +81,9 @@ void hermes::runFullOptimizationPasses(Module &M) {
   PM.addDCE();
   addMem2Reg();
   PM.addFunctionAnalysis();
+  PM.addInstSimplify();
+  PM.addSimplifyCFG();
+  PM.addDCE();
   PM.addMetroRequire();
   PM.addInlining();
   PM.addDCE();
@@ -87,6 +94,9 @@ void hermes::runFullOptimizationPasses(Module &M) {
   addMem2Reg();
   PM.addScopeElimination();
   PM.addFunctionAnalysis();
+  PM.addInstSimplify();
+  PM.addSimplifyCFG();
+  PM.addDCE();
   PM.addScopeHoisting();
   PM.addObjectStackPromotion();
 
@@ -144,6 +154,9 @@ void hermes::runOptimizationPassesToFixedPoint(Module &M) {
   addMem2Reg();
   PM.addScopeElimination();
   PM.addFunctionAnalysis();
+  PM.addInstSimplify();
+  PM.addSimplifyCFG();
+  PM.addDCE();
   PM.addMetroRequire();
   PM.addInlining();
   PM.addObjectMergeNewStores();

@@ -187,7 +187,7 @@ class SideEffect {
 #undef SIDE_EFFECT_FIELDS
 };
 
-enum class ValueKind : uint8_t {
+enum class ValueKind : uint16_t {
   First_ValueKind,
 #define DEF_VALUE(CLASS, PARENT) CLASS##Kind,
 #define BEGIN_VALUE(CLASS, PARENT) First_##CLASS##Kind,
@@ -279,8 +279,8 @@ class Value {
   /// If this exceeds 2 bytes, the actual storage should be moved to Module,
   /// and this field replaced with a bit which indicates whether the storage
   /// exists.
-  /// ValueKind is 1 byte and Type is 4 bytes, so we can store one uint16_t here
-  /// without increasing the size of Value.
+  /// ValueKind is 2 bytes and Type is 4 bytes, so we can store one uint16_t
+  /// here without increasing the size of Value.
   Attributes attributes_;
 
   /// The JavaScript type of the value.
@@ -306,7 +306,7 @@ class Value {
 
  protected:
   explicit Value(ValueKind k) {
-    static_assert(sizeof(Kind) == 1, "ValueKind too big");
+    static_assert(sizeof(Kind) == 2, "ValueKind too big");
     static_assert(sizeof(attributes_) == 2, "attributes_ increases Value size");
     static_assert(
         sizeof(valueType) <= 4,
