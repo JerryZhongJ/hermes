@@ -982,6 +982,10 @@ bool Verifier::visitBaseCreateCallableInst(const BaseCreateCallableInst &Inst) {
   ReturnIfNot(visitBaseCreateLexicalChildInst(Inst));
   AssertIWithMsg(
       Inst,
+      !Inst.getFunctionCode()->getInlineBuiltinID(),
+      "inline builtin implementations cannot have runtime closures");
+  AssertIWithMsg(
+      Inst,
       llvh::isa<NormalFunction>(Inst.getFunctionCode()) ||
           llvh::isa<GeneratorFunction>(Inst.getFunctionCode()) ||
           llvh::isa<AsyncFunction>(Inst.getFunctionCode()),
@@ -994,7 +998,36 @@ bool Verifier::visitCreateFunctionInst(const CreateFunctionInst &Inst) {
 }
 
 bool Verifier::visitCallInst(const CallInst &Inst) {
-  // Nothing to verify at this point.
+  auto *target = llvh::dyn_cast<Function>(Inst.getTarget());
+  if (!target || !target->getInlineBuiltinID())
+    return true;
+  AssertIWithMsg(
+      Inst,
+      !Inst.getAttributes(&M).isNativeJSFunction,
+      "native builtin callee cannot be a NativeJSFunction");
+  AssertIWithMsg(
+      Inst,
+      !target->getParentScopeParam()->hasUsers(),
+      "inline builtin body must not read a parent environment");
+  AssertIWithMsg(
+      Inst,
+      llvh::isa<LiteralUndefined>(Inst.getNewTarget()),
+      "inline builtin target cannot be used for construction");
+  DominanceInfo dominance(const_cast<Function *>(Inst.getFunction()));
+  bool guarded = false;
+  for (const auto &block : *Inst.getFunction()) {
+    auto *branch = llvh::dyn_cast<BranchIfBuiltinInst>(block.getTerminator());
+    if (branch && branch->getBuiltinIndex() == *target->getInlineBuiltinID() &&
+        branch->getOperand(BranchIfBuiltinInst::ArgumentIdx) ==
+            Inst.getCallee() &&
+        pred_count(branch->getTrueBlock()) == 1 &&
+        dominance.dominates(branch->getTrueBlock(), Inst.getParent())) {
+      guarded = true;
+      break;
+    }
+  }
+  AssertIWithMsg(
+      Inst, guarded, "inline builtin call requires an identity guard");
   return true;
 }
 bool Verifier::visitHBCCallWithArgCountInst(

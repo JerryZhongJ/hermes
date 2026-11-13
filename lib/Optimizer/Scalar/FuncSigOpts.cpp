@@ -51,6 +51,10 @@ static bool capturesArgumentVector(Function *F) {
 static bool performFSO(Function *F, std::vector<Function *> &worklist) {
   LLVM_DEBUG(dbgs() << "-- Inspecting " << F->getInternalNameStr() << "\n");
 
+  // These calls still invoke the native builtin unless they are inlined.
+  if (F->getInlineBuiltinID())
+    return false;
+
   if (capturesArgumentVector(F))
     return false;
 

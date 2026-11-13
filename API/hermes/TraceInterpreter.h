@@ -12,7 +12,12 @@
 #include <hermes/Support/SHA1.h>
 #include <hermes/SynthTrace.h>
 
+#if __has_include(<jsi/hermes-interfaces.h>)
 #include <jsi/hermes-interfaces.h>
+#else
+// React Native 0.83 exposes these interfaces under the older header name.
+#include <jsi/hermes.h>
+#endif
 #include <jsi/instrumentation.h>
 #include <jsi/jsi.h>
 #include <llvh/Support/MemoryBuffer.h>

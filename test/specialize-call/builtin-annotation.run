@@ -1,0 +1,51 @@
+# Unified target accepts builtin names and function ranges in the same file.
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.forEach"},{"callsite":"8:7-8:26","target":"2:1-7:2"}]' > %t.json
+# RUN: %hermesc -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=MIXED
+# RUN: %shermes -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=MIXED
+# RUN: %hermes -O -callgraph-file=%t.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=OUT
+# RUN: %shermes -O -exec -o=%t.exe -callgraph-file=%t.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=OUT
+
+# Duplicate predictions across the new field and a legacy alias agree.
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.forEach"},{"callsite":"5:3-5:48","target_builtin":"Array.prototype.forEach"}]' > %t.json
+# RUN: %hermesc -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=BUILTIN
+
+# Validate unified targets and reject multiple target fields, even if equal.
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.map"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=UNKNOWN
+# RUN: echo '[{"callsite":"5:3-5:48","target":null}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:48","target":42}]' > %t.json
+# RUN: (! %shermes -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:48"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.forEach","target_builtin":"Array.prototype.forEach"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.forEach","target_function":"1:1-2:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:48","target":"Array.prototype.forEach"},{"callsite":"5:3-5:48","target":"1:1-2:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=CONFLICT
+# RUN: echo '[{"callsite":"5:3-5:48","target":"1:1-2:2"},{"callsite":"5:3-5:48","target":"Array.prototype.forEach"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=CONFLICT
+
+# RUN: echo '[{"callsite":"5:3-5:45","target_builtin":"Array.prototype.map"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=UNKNOWN
+# RUN: echo '[{"callsite":"5:3-5:45","target_builtin":null}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:45","target_builtin":"Array.prototype.forEach","target_function":"1:1-2:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=ENTRY
+# RUN: echo '[{"callsite":"5:3-5:45","target_builtin":"Array.prototype.forEach"},{"callsite":"5:3-5:45","target_function":"1:1-2:2"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=CONFLICT
+# RUN: echo '[{"callsite":"5:3-5:45","target_function":"1:1-2:2"},{"callsite":"5:3-5:45","target_builtin":"Array.prototype.forEach"}]' > %t.json
+# RUN: (! %shermes -callgraph-file=%t.json -dump-ir %S/Inputs/builtin-foreach-inline.js) 2>&1 | %FileCheck %s --check-prefix=CONFLICT
+
+# UNKNOWN: unsupported callgraph target: Array.prototype.map
+# ENTRY: callgraph entries require a callsite range and exactly one string target
+# CONFLICT: callgraph has conflicting targets for a callsite
+
+# MIXED: IsClosureWithTargetInst {{.*}}, %sumArray(): functionCode
+# MIXED: CallInst {{.*}}, %sumArray(): functionCode, true: boolean
+# MIXED-LABEL: function sumArray(
+# MIXED: BranchIfBuiltinInst [HermesBuiltin.arrayPrototypeForEach]
+# MIXED: CallInst {{.*}}, %ArrayPrototypeForEach(): functionCode, true: boolean
+# BUILTIN: BranchIfBuiltinInst [HermesBuiltin.arrayPrototypeForEach]
+# OUT: 6

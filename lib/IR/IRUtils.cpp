@@ -14,6 +14,29 @@
 
 namespace hermes {
 
+void clearBuiltinInlineTargets(Module *M) {
+  for (auto &function : *M)
+    for (auto &block : function)
+      for (auto &inst : block)
+        if (auto *call = llvh::dyn_cast<BaseCallInst>(&inst))
+          if (auto *target = llvh::dyn_cast<Function>(call->getTarget()))
+            if (target->getInlineBuiltinID()) {
+              call->clearTarget();
+              call->setCalleeIsAlwaysClosure(M->getLiteralBool(false));
+              call->getAttributesRef(M).isNativeJSFunction = false;
+            }
+
+  for (auto it = M->begin(); it != M->end();) {
+    Function *function = &*it++;
+    if (!function->getInlineBuiltinID())
+      continue;
+    assert(!function->hasUsers() && "inline builtin cannot have a closure");
+    // Also remove fixed-point inlining graph edges before freeing the body.
+    function->eraseFromParentNoDestroy();
+    Value::destroy(function);
+  }
+}
+
 /// Process the deletion of the basic block, and erase it.
 static void deleteBasicBlock(BasicBlock *B) {
   // Remove all uses of this basic block.

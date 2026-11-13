@@ -23,6 +23,7 @@
 #include "hermes/BCGen/ShapeTableEntry.h"
 #include "hermes/IR/Analysis.h"
 #include "hermes/IR/IR.h"
+#include "hermes/IR/IRUtils.h"
 #include "hermes/IR/IRVerifier.h"
 #include "hermes/IR/Instrs.h"
 #include "hermes/Support/BigIntSupport.h"
@@ -2706,6 +2707,7 @@ class InstrGen {
 /// Lower module IR to LIR, so it is suitable for register allocation.
 /// \return true if lowering completed successfully.
 bool lowerModuleIR(Module *M, bool optimize) {
+  clearBuiltinInlineTargets(M);
   PassManager PM("SH Lower");
   PM.addLowerGeneratorFunction();
   // LowerPrivateBrandCheck produces ThrowTypeErrorInst, which is lowered by

@@ -800,6 +800,12 @@ class TypeInferenceImpl {
   }
   Type inferCallBuiltinInst(CallBuiltinInst *inst) {
     switch (inst->getBuiltinIndex()) {
+      case BuiltinMethod::HermesBuiltin_toObject:
+        return Type::createObject();
+      case BuiltinMethod::HermesBuiltin_toLength:
+        return Type::createNumber();
+      case BuiltinMethod::HermesBuiltin_requireCallable:
+        return Type::createUndefined();
       case BuiltinMethod::Math_abs:
       case BuiltinMethod::Math_acos:
       case BuiltinMethod::Math_acosh:

@@ -114,13 +114,15 @@ HermesValue createArrayConstructor(Runtime &runtime) {
       nullptr,
       arrayPrototypeSort,
       1);
-  defineMethod(
-      runtime,
-      arrayPrototype,
-      Predefined::getSymbolID(Predefined::forEach),
-      nullptr,
-      arrayPrototypeForEach,
-      1);
+  runtime.registerBuiltin(
+      BuiltinMethod::HermesBuiltin_arrayPrototypeForEach,
+      defineMethod(
+          runtime,
+          arrayPrototype,
+          Predefined::getSymbolID(Predefined::forEach),
+          nullptr,
+          arrayPrototypeForEach,
+          1));
   defineMethod(
       runtime,
       arrayPrototype,

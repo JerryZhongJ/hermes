@@ -29,6 +29,25 @@
 namespace hermes {
 namespace vm {
 
+static CallResult<HermesValue> inlineBuiltinToObject(void *, Runtime &runtime) {
+  return toObject(
+      runtime, runtime.getCurrentFrame().getNativeArgs().getArgHandle(0));
+}
+
+static CallResult<HermesValue> inlineBuiltinToLength(void *, Runtime &runtime) {
+  return toLength(
+      runtime, runtime.getCurrentFrame().getNativeArgs().getArgHandle(0));
+}
+
+static CallResult<HermesValue> inlineBuiltinRequireCallable(
+    void *,
+    Runtime &runtime) {
+  if (!runtime.getCurrentFrame().getNativeArgs().dyncastArg<Callable>(0))
+    return runtime.raiseTypeError(
+        "Array.prototype.forEach() requires a callable argument");
+  return HermesValue::encodeUndefinedValue();
+}
+
 /// Set the parent of an object failing silently on any error.
 CallResult<HermesValue> silentObjectSetPrototypeOf(void *, Runtime &runtime) {
   NativeArgs args = runtime.getCurrentFrame().getNativeArgs();
@@ -1197,6 +1216,15 @@ void createHermesBuiltins(Runtime &runtime) {
   // HermesBuiltin function properties
   namespace P = Predefined;
   namespace B = BuiltinMethod;
+  defineInternMethod(
+      B::HermesBuiltin_toObject, P::toObject, inlineBuiltinToObject, 1);
+  defineInternMethod(
+      B::HermesBuiltin_toLength, P::toLength, inlineBuiltinToLength, 1);
+  defineInternMethod(
+      B::HermesBuiltin_requireCallable,
+      P::requireCallable,
+      inlineBuiltinRequireCallable,
+      1);
   defineInternMethod(
       B::HermesBuiltin_silentSetPrototypeOf,
       P::silentSetPrototypeOf,

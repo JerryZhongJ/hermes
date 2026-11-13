@@ -177,6 +177,12 @@ PRIVATE_BUILTIN(objectKeys)
 PRIVATE_BUILTIN(objectValues)
 PRIVATE_BUILTIN(objectEntries)
 
+// Original method identity, registered when Array.prototype is created.
+PRIVATE_BUILTIN(arrayPrototypeForEach)
+PRIVATE_BUILTIN(toObject)
+PRIVATE_BUILTIN(toLength)
+PRIVATE_BUILTIN(requireCallable)
+
 JS_BUILTIN(spawnAsync)
 MARK_FIRST_JS_BUILTIN(spawnAsync)
 JS_BUILTIN(makeAsyncIterator)

@@ -7,7 +7,7 @@
 
 // RUN: echo '[{"callsite":"22:35-22:43","target_function":"23:1-23:63"},{"callsite":"33:38-33:45","target_function":"34:1-34:71"},{"callsite":"37:41-37:48","target_function":"38:1-38:57"},{"callsite":"50:43-50:51","target_function":"52:10-52:76"},{"callsite":"65:40-65:48","target_function":"67:30-67:62"},{"callsite":"76:40-76:47","target_function":"77:33-77:71"},{"callsite":"80:44-80:51","target_function":"81:35-81:51"},{"callsite":"108:37-108:44","target_function":"109:15-109:22"},{"callsite":"112:41-112:48","target_function":"113:1-113:35"},{"callsite":"129:38-129:52","target_function":"23:1-23:63"},{"callsite":"135:39-135:61","target_function":"23:1-23:63"},{"callsite":"143:10-143:57","target_function":"23:1-23:63"},{"callsite":"152:49-152:80","target_function":"23:1-23:63"},{"callsite":"123:15-123:53","target_function":"120:1-120:57"}]' > %t.json
 // RUN: %hermesc -O0 -verify-ir -dump-ir -callgraph-file=%t.json %s | %FileCheck %s --check-prefix=IR
-// RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%t.json %s | %FileCheck %s --check-prefix=BC
+// RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%t.json %s | %FileCheck %s --check-prefix=BC --implicit-check-not=ClosureWithTarget
 // RUN: %hermes -O0 -verify-ir -callgraph-file=%t.json %s | %FileCheck %s --match-full-lines
 // RUN: %hermes -O -verify-ir -callgraph-file=%t.json %s | %FileCheck %s --match-full-lines
 // RUN: %hermes -O4 -verify-ir -callgraph-file=%t.json %s | %FileCheck %s --match-full-lines
@@ -169,7 +169,7 @@ catch (e) { print("throw-prototype", e, events.join(",")); }
 // IR: CallInst {{.*}}[[CALLEE]]: any, empty: any, false: boolean, empty: any, [[CALLEE]]: any, [[THIS]]: any
 // IR: [[RESULT:%[0-9]+]] = PhiInst
 // IR-NEXT: {{.*}}GetConstructedObjectInst {{.*}}[[THIS]]: any, [[RESULT]]: any
-// BC: JmpNotClosureWithTarget
+// BC: Call
 
 // Compare observable results with the original, unannotated constructor path.
 // RUN: %hermes -O -verify-ir %s | %FileCheck %s --match-full-lines

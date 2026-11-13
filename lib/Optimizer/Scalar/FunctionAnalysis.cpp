@@ -30,6 +30,9 @@ void registerCallsite(
     BaseCreateCallableInst *callee,
     bool isAlwaysClosure,
     Instruction *scope) {
+  if (auto *target = llvh::dyn_cast<Function>(call->getTarget()))
+    if (target->getInlineBuiltinID())
+      return;
   // Set the target/env operands if possible.
   if (llvh::isa<EmptySentinel>(call->getTarget())) {
     call->setTarget(callee->getFunctionCode());

@@ -1,5 +1,5 @@
 # RUN: %hermesc -O0 -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=IR
-# RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=BC
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=BC --implicit-check-not=ClosureWithTarget
 # RUN: %hermes -O0 -verify-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
 # RUN: %hermes -O -verify-ir -annotation-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
 # RUN: %shermes -O0 -verify-ir -exec -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=OUT --match-full-lines
@@ -16,7 +16,7 @@
 # IR-NEXT: {{.*}}BranchInst
 # IR: PhiInst
 
-# BC: JmpNotClosureWithTarget
+# BC: Call
 # BC-NOT: {{^ *}}IsClosureWithTarget
 
 # OUT: 42

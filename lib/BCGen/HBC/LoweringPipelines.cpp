@@ -19,6 +19,7 @@
 #include "hermes/BCGen/LowerStoreInstrs.h"
 #include "hermes/BCGen/Lowering.h"
 #include "hermes/BCGen/MovElimination.h"
+#include "hermes/IR/IRUtils.h"
 #include "hermes/IR/IRVerifier.h"
 
 namespace hermes {
@@ -27,6 +28,8 @@ namespace hbc {
 void lowerModuleIR(Module *M, const BytecodeGenerationOptions &options) {
   if (M->isLowered())
     return;
+
+  clearBuiltinInlineTargets(M);
 
   PassManager PM("HBC Lowering");
   // LowerGeneratorFunction produces ThrowTypeErrorInst, so it should run before

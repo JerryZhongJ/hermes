@@ -727,6 +727,25 @@ Value *ESTreeIRGen::genOptionalCallExpr(
 Value *ESTreeIRGen::genSHBuiltin(
     ESTree::CallExpressionNode *call,
     ESTree::IdentifierNode *builtin) {
+  if (inlineBuiltinBody_) {
+    auto name = builtin->_name->str();
+    llvh::Optional<BuiltinMethod::Enum> operation;
+    if (name == "toObject")
+      operation = BuiltinMethod::HermesBuiltin_toObject;
+    else if (name == "toLength")
+      operation = BuiltinMethod::HermesBuiltin_toLength;
+    else if (name == "requireCallable")
+      operation = BuiltinMethod::HermesBuiltin_requireCallable;
+    if (operation) {
+      if (call->_arguments.size() != 1) {
+        Mod->getContext().getSourceErrorManager().error(
+            call->getSourceRange(), "inline builtin requires one argument");
+        return Builder.getLiteralUndefined();
+      }
+      return genBuiltinCall(
+          *operation, {genExpression(&call->_arguments.front())});
+    }
+  }
   if (builtin->_name == kw_.identCall) {
     return genSHBuiltinCall(call);
   }
@@ -1060,6 +1079,9 @@ Value *ESTreeIRGen::emitCall(
         callInst->setType(flowTypeToIRType(typedFunc->getReturnType()));
       }
     }
+    if (auto builtin = Mod->getContext().getCallsiteAnnotations().lookupBuiltin(
+            call->getSourceRange(), Mod->getContext().getSourceErrorManager()))
+      return emitBuiltinDispatcher(callInst, *builtin);
     if (auto prediction = Mod->getContext().getCallsiteAnnotations().lookup(
             call->getSourceRange(),
             Mod->getContext().getSourceErrorManager())) {

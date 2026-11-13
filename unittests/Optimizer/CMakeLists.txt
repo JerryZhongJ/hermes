@@ -4,6 +4,8 @@
 # LICENSE file in the root directory of this source tree.
 
 set(OptimizerSources
+  BuiltinInlineTest.cpp
+  PruneCallDispatcherTest.cpp
   ../../test/specialize-call/CodeMotionTest.cpp
   Scalar/InstructionEscapeAnalysisTest.cpp
   PassManager/PassManagerTest.cpp

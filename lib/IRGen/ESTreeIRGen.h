@@ -545,6 +545,9 @@ class ESTreeIRGen {
   /// whenever we enter a nested function.
   FunctionContext *functionContext_{};
 
+  /// Enables abstract-operation intrinsics only in compiler-owned source.
+  bool inlineBuiltinBody_{false};
+
   /// Make a new CreateScopeInst and update the curScope of the function
   /// context.
   CreateScopeInst *makeNewScope(VariableScope *varScope, Value *parentScope);
@@ -699,6 +702,12 @@ class ESTreeIRGen {
   /// Perform IRGeneration for the whole module.
   /// \param topLevelFunctionName the name of the top-level function.
   void doIt(llvh::StringRef topLevelFunctionName);
+
+  /// Compile an isolated replacement body without a top-level declaration,
+  /// parent environment or runtime closure.
+  Function *doInlineBuiltin(
+      ESTree::FunctionDeclarationNode *node,
+      BuiltinMethod::Enum builtin);
 
   /// Perform IRGeneration for the whole module.
   /// \param evalDataInst must not contain a null varScope.
@@ -1994,6 +2003,7 @@ class ESTreeIRGen {
   void drainCompilationQueue();
 
   Value *emitCallDispatcher(CallInst *call, AnnotationLoader::Range prediction);
+  Value *emitBuiltinDispatcher(CallInst *call, BuiltinMethod::Enum builtin);
   void resolveCallTargets();
 
   /// \return the customData field of \p lexScope, casted to VariableScope. May

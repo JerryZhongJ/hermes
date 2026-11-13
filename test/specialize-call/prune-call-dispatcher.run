@@ -1,0 +1,29 @@
+# RUN: %hermesc -O0 -Xcustom-opt=prunecalldispatcher -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=PRUNE --implicit-check-not=IsClosureWithTarget
+# RUN: %hermesc -O0 -Xcustom-opt=prunecalldispatcher,simplifycfg -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=CLEAN --implicit-check-not=IsClosureWithTarget
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=CLEAN --implicit-check-not=IsClosureWithTarget
+# RUN: %hermesc -O4 -fno-inline -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=CLEAN --implicit-check-not=IsClosureWithTarget
+# RUN: %hermesc -O -verify-ir -dump-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=INLINE
+# RUN: %hermes -O -fno-inline -verify-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %S/call-specialization.run --check-prefix=OUT --match-full-lines
+# RUN: %hermes -O4 -fno-inline -verify-ir -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %S/call-specialization.run --check-prefix=OUT --match-full-lines
+# RUN: %shermes -O -fno-inline -verify-ir -exec -callgraph-file=%S/Inputs/call-specialization.json %S/Inputs/call-specialization.js | %FileCheck %S/call-specialization.run --check-prefix=OUT --match-full-lines
+
+# Pruning replaces the check with false; CFG cleanup is a separate pass.
+# PRUNE-LABEL: function invoke(
+# PRUNE: CondBranchInst false: boolean
+# PRUNE: CallInst [njsf] {{.*}}, %target(): functionCode
+# PRUNE: CallInst {{.*}}, empty: any, false: boolean
+# PRUNE: PhiInst
+
+# SimplifyCFG removes the dead direct call and conditional branch.
+# CLEAN-LABEL: function invoke(
+# CLEAN-NOT: CondBranchInst
+# CLEAN-NOT: CallInst [njsf]
+# CLEAN: CallInst {{.*}}, empty: any, false: boolean
+# CLEAN-NOT: CallInst
+# CLEAN: ReturnInst
+# CLEAN-NEXT: function_end
+
+# Successfully inlined fast paths retain their closure target guard.
+# INLINE-LABEL: function invoke(
+# INLINE: IsClosureWithTargetInst {{.*}}, %target(): functionCode
+# INLINE: CondBranchInst

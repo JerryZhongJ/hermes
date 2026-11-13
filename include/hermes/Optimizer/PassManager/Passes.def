@@ -52,6 +52,10 @@ PASS(SimplifyCFG, "simplifycfg", "Simplify CFG")
 PASS(TypeInference, "typeinference", "Type inference")
 PASS(FunctionAnalysis, "functionanalysis", "Function analysis")
 PASS(Inlining, "inlining", "Inlining")
+PASS(
+    PruneCallDispatcher,
+    "prunecalldispatcher",
+    "Prune call dispatchers whose fast path was not inlined")
 PASS(ResolveStaticRequire, "staticrequire", "Resolve static require")
 PASS(MetroRequire, "metrorequire", "Optimize Metro require calls")
 PASS(Auditor, "auditor", "Auditor")

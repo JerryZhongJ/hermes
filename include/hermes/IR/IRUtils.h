@@ -22,6 +22,10 @@ class IRBuilder;
 /// \return true if anything was deleted, false otherwise.
 bool deleteUnreachableBasicBlocks(Function *F);
 
+/// Drop unconsumed builtin replacement targets before backend lowering.
+/// The original callee/receiver/arguments remain for normal native execution.
+void clearBuiltinInlineTargets(Module *M);
+
 /// In blockToFix, change all incoming Phi values from previousBlock to instead
 /// come from newBlock.
 void updateIncomingPhiValues(

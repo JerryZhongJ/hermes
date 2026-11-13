@@ -5,6 +5,8 @@
 
 hermes_enable_werror_undef()
 
+add_subdirectory(InlineBuiltins)
+
 add_hermes_library(hermesOptimizer
   Optimizer/PassManager/PassManager.cpp
   Optimizer/PassManager/Pipeline.cpp
@@ -31,6 +33,7 @@ add_hermes_library(hermesOptimizer
   Optimizer/Scalar/Utils.cpp
   Optimizer/Scalar/FunctionAnalysis.cpp
   Optimizer/Scalar/Inlining.cpp
+  Optimizer/Scalar/PruneCallDispatcher.cpp
   Optimizer/Scalar/InstructionEscapeAnalysis.cpp
   Optimizer/Scalar/TDZDedup.cpp
   Optimizer/Scalar/PrivateBrandCheckDedup.cpp
@@ -41,6 +44,7 @@ add_hermes_library(hermesOptimizer
 add_hermes_library(hermesFrontend
   IRGen/AnnotationLoader.cpp
   IRGen/IRGen.cpp
+  IRGen/InlineBuiltins.cpp
   IRGen/ESTreeIRGen.cpp IRGen/ESTreeIRGen.h
   IRGen/ESTreeIRGen-expr.cpp
   IRGen/ESTreeIRGen-stmt.cpp
@@ -61,6 +65,9 @@ add_hermes_library(hermesFrontend
   Utils/Dumper.cpp
   LINK_OBJLIBS hermesSupport hermesFrontEndDefs hermesAST hermesSema hermesParser
 )
+target_include_directories(hermesFrontend_obj PRIVATE
+  ${CMAKE_CURRENT_BINARY_DIR}/InlineBuiltins)
+add_dependencies(hermesFrontend_obj InlineBuiltinInclude)
 
 add_subdirectory(VM)
 add_subdirectory(Inst)

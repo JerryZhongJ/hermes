@@ -86,6 +86,10 @@ void hermes::runFullOptimizationPasses(Module &M) {
   PM.addDCE();
   PM.addMetroRequire();
   PM.addInlining();
+  // All inlining opportunities have been tried. Discard dispatchers whose
+  // fast path still calls the predicted target, then remove the dead branches.
+  PM.addPruneCallDispatcher();
+  PM.addSimplifyCFG();
   PM.addDCE();
   // SimpleStackPromotion doesn't remove unused functions, so run it after DCE
   // to ensure unused functions aren't capturing vars.
@@ -170,6 +174,11 @@ void hermes::runOptimizationPassesToFixedPoint(Module &M) {
 
   PM.endFixedPointLoop(); // inner loop.
   PM.endFixedPointLoop(); // outer type inference loop
+
+  // Wait until inlining has reached a fixed point before pruning fast paths.
+  PM.addPruneCallDispatcher();
+  PM.addSimplifyCFG();
+  PM.addDCE();
 
   // Auditor must always be run last -- it audits the final state of the IR.
   PM.addAuditor();

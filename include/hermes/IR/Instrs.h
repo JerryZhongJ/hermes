@@ -1274,14 +1274,18 @@ class BaseCallInst : public Instruction {
   void setCallee(Value *v) {
     setOperand(v, CalleeIdx);
   }
-  /// \return the IR Function that the instruction is calling,
-  ///   or EmptySentinel if it's not known at this time.
+  /// Return the callee's IR Function, or EmptySentinel if unknown. A Function
+  /// with inlineBuiltinID instead supplies an equivalent body for inlining;
+  /// the callee remains the native builtin protected by BranchIfBuiltin.
   Value *getTarget() const {
     return getOperand(TargetIdx);
   }
   /// Set the target to \p func.
   void setTarget(Function *func) {
     setOperand(func, TargetIdx);
+  }
+  void clearTarget() {
+    setOperand(getModule()->getEmptySentinel(), TargetIdx);
   }
 
   /// Get a flag indicating whether the callee is known to always be a closure.

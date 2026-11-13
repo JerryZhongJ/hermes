@@ -6,6 +6,7 @@
  */
 
 #include "ESTreeIRGen.h"
+#include "InlineBuiltins.h"
 
 #include "hermes/IR/IRUtils.h"
 
@@ -221,6 +222,33 @@ void ESTreeIRGen::doIt(llvh::StringRef topLevelFunctionName) {
   emitFunctionEpilogue(retVal);
 
   drainCompilationQueue();
+}
+
+Function *ESTreeIRGen::doInlineBuiltin(
+    ESTree::FunctionDeclarationNode *node,
+    BuiltinMethod::Enum builtin) {
+  inlineBuiltinBody_ = true;
+  auto *name = llvh::cast<ESTree::IdentifierNode>(node->_id);
+  auto *function = Builder.createFunction(
+      Identifier::getFromPointer(name->_name),
+      Function::DefinitionKind::ES5Function,
+      /* strictMode */ true,
+      node->getSemInfo()->customDirectives,
+      node->getSourceRange());
+  function->setInlineBuiltinID(builtin);
+  FunctionContext functionContext{this, function, node->getSemInfo()};
+  Function::ScopedLexicalScopeChange lexicalScope(
+      function, node->getSemInfo()->getFunctionBodyScope());
+  emitFunctionPrologue(
+      node,
+      Builder.createBasicBlock(function),
+      InitES5CaptureState::No,
+      DoEmitDeclarations::Yes,
+      /* parentScope */ nullptr);
+  genStatement(ESTree::getBlockStatement(node));
+  emitFunctionEpilogue(Builder.getLiteralUndefined());
+  drainCompilationQueue();
+  return function;
 }
 
 Function *ESTreeIRGen::doItInScope(EvalCompilationDataInst *evalDataInst) {
@@ -1693,6 +1721,42 @@ Value *ESTreeIRGen::emitCallDispatcher(
   direct->setCalleeIsAlwaysClosure(Builder.getLiteralBool(true));
   // The SH backend compiles every JS function to a NativeJSFunction.
   direct->getAttributesRef(Mod).isNativeJSFunction = true;
+  Builder.createBranchInst(merge);
+
+  Builder.setInsertionBlock(merge);
+  return Builder.createPhiInst({direct, call}, {fast, slow});
+}
+
+Value *ESTreeIRGen::emitBuiltinDispatcher(
+    CallInst *call,
+    BuiltinMethod::Enum builtin) {
+  // Constructor calls must retain the builtin's non-constructible behavior.
+  if (!llvh::isa<LiteralUndefined>(call->getNewTarget()))
+    return call;
+  Function *implementation = prepareInlineBuiltin(Mod, builtin);
+  if (!implementation)
+    return call;
+
+  Function *caller = call->getFunction();
+  BasicBlock *fast = Builder.createBasicBlock(caller);
+  BasicBlock *slow = Builder.createBasicBlock(caller);
+  BasicBlock *merge = Builder.createBasicBlock(caller);
+  Builder.setInsertionPoint(call);
+  Builder.createBranchIfBuiltinInst(builtin, call->getCallee(), fast, slow);
+
+  Builder.setInsertionBlock(slow);
+  auto *slowBranch = Builder.createBranchInst(merge);
+  call->moveBefore(slowBranch);
+
+  Builder.setInsertionBlock(fast);
+  llvh::SmallVector<Value *, 16> operands;
+  for (unsigned i = 0; i < call->getNumOperands(); ++i)
+    operands.push_back(static_cast<Instruction *>(call)->getOperand(i));
+  auto *direct = llvh::cast<CallInst>(Builder.cloneInst(call, operands));
+  direct->setTarget(implementation);
+  direct->setCalleeIsAlwaysClosure(Builder.getLiteralBool(true));
+  // The actual callee remains a NativeFunction, not a SH NativeJSFunction.
+  direct->getAttributesRef(Mod).isNativeJSFunction = false;
   Builder.createBranchInst(merge);
 
   Builder.setInsertionBlock(merge);

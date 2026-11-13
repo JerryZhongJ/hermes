@@ -653,6 +653,9 @@ class InstSimplifyImpl {
   Value *simplifyCallInst(CallInst *CI) {
     bool changed = false;
     if (Function *F = llvh::dyn_cast<Function>(CI->getTarget())) {
+      // Do not change the native call based on its replacement body's ABI.
+      if (F->getInlineBuiltinID())
+        return nullptr;
       if (CI->hasUsers()) {
         if (Value *V = getKnownReturnValue(F, CI)) {
           CI->replaceAllUsesWith(V);

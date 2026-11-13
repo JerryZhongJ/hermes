@@ -1618,6 +1618,10 @@ class Function : public llvh::ilist_node_with_parent<Function, Module>,
   /// which needs OverloadYield wrapping for internal awaits.
   bool isFromAsyncFunction_ = false;
 
+  /// An environment-free, compiler-private replacement body for this native
+  /// builtin. Calls targeting it keep the native callee; no closure is made.
+  llvh::Optional<BuiltinMethod::Enum> inlineBuiltinID_;
+
   /// List of environments made by this function. Out of IRGen, this list is
   /// filled only with `CreateScopeInst`s. However, after generators have been
   /// lowered, this may contain `Variable`s for environments that have been
@@ -1644,6 +1648,13 @@ class Function : public llvh::ilist_node_with_parent<Function, Module>,
 
   /// \returns whether this is the top level function (i.e. global scope).
   bool isGlobalScope() const;
+
+  llvh::Optional<BuiltinMethod::Enum> getInlineBuiltinID() const {
+    return inlineBuiltinID_;
+  }
+  void setInlineBuiltinID(BuiltinMethod::Enum id) {
+    inlineBuiltinID_ = id;
+  }
 
   /// \return whether this is an anonymous function.
   bool isAnonymous() const {
@@ -2102,6 +2113,7 @@ struct ilist_alloc_traits<::hermes::VariableScope> {
 namespace hermes {
 
 class LowerBuiltinCallsContext;
+class InlineBuiltinContext;
 
 /// Shared state between optimization passes.
 class OptimizationContext {
@@ -2109,6 +2121,8 @@ class OptimizationContext {
   /// Used by LowerBuiltinCalls to cache information about identifiers and
   /// builtin IDs.
   std::shared_ptr<LowerBuiltinCallsContext> lowerBuiltinCallsContext = nullptr;
+  /// Retains independent semantic state for compiler-private builtin bodies.
+  std::shared_ptr<InlineBuiltinContext> inlineBuiltinContext;
 };
 
 class Module : public Value {

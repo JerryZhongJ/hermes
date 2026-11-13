@@ -179,6 +179,10 @@ static std::vector<Function *> orderFunctions(Module *M) {
 static std::pair<bool, size_t> canBeInlined(Function *F) {
   size_t numSignificantInstructions = 0;
 
+  // A native callee cannot supply a replacement body's lexical environment.
+  if (F->getInlineBuiltinID() && F->getParentScopeParam()->hasUsers())
+    return {false, 0};
+
   // Allow inlining between functions of different strictness,
   // because all relevant instructions have Strict/Loose variants.
   for (BasicBlock *oldBB : orderDFS(F)) {

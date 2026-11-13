@@ -13,10 +13,18 @@
 # RUN: echo '[]' > %t.json
 # RUN: %hermesc -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=EMPTY --implicit-check-not=IsClosureWithTarget
 
+# Unified function targets also agree with legacy target_function entries.
+# RUN: echo '[{"callsite":"9:32-9:36","target":"12:1-12:37"},{"callsite":"9:32-9:36","target_function":"12:1-12:37"}]' > %t.json
+# RUN: %hermesc -O0 -dump-ir -callgraph-file=%t.json %S/Inputs/call-specialization.js | %FileCheck %s --check-prefix=TARGET
+# RUN: echo '[{"callsite":"9:32-9:36","target_function":"not-a-range"}]' > %t.json
+# RUN: (! %hermesc -callgraph-file=%t.json -dump-ir %S/Inputs/call-specialization.js) 2>&1 | %FileCheck %s --check-prefix=FUNCTION-RANGE
+
 # JSON: invalid callgraph JSON
 # ARRAY: callgraph must be an array
-# RANGE: callgraph entries require callsite and target_function ranges
+# RANGE: callgraph entries require a callsite range and exactly one string target
 # CONFLICT: callgraph has conflicting targets for a callsite
 # MISSING: callgraph target does not identify a unique function; ignoring prediction
 # MISSING: 42
 # EMPTY: function global
+# TARGET: IsClosureWithTargetInst {{.*}}, %target(): functionCode
+# FUNCTION-RANGE: callgraph target_function requires a range

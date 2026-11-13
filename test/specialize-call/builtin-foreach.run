@@ -1,0 +1,53 @@
+# RUN: %hermesc -O0 -verify-ir -dump-ir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=IR
+# RUN: %shermes -O0 -verify-ir -dump-ir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=IR
+# RUN: %hermesc -O -verify-ir -dump-ir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=OPT
+# RUN: %shermes -O -verify-ir -dump-ir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=OPT
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-lir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=LOWER --implicit-check-not=ArrayPrototypeForEach
+# RUN: %hermesc -O -fno-inline -verify-ir -dump-bytecode -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=BC
+# RUN: %hermes -O0 -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O4 -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -lazy -O0 -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -Xcustom-opt=instsimplify -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -fstatic-builtins -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -fno-inline -verify-ir -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -verify-ir %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %shermes -O0 -verify-ir -exec -o=%t.sh0 -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %shermes -O -verify-ir -exec -o=%t.sh -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %shermes -O -fno-inline -verify-ir -exec -o=%t.shni -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js | %FileCheck %s --check-prefix=OUT
+# RUN: %hermes -O -verify-ir -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=SUM
+# RUN: %shermes -O -verify-ir -exec -o=%t.sum -callgraph-file=%S/Inputs/builtin-foreach-inline.json %S/Inputs/builtin-foreach-inline.js | %FileCheck %s --check-prefix=SUM
+# RUN: %hermesc -O -emit-binary -out %t.hbc -callgraph-file=%S/Inputs/builtin-foreach.json %S/Inputs/builtin-foreach.js
+# RUN: %hermes %t.hbc | %FileCheck %s --check-prefix=OUT
+
+# The identity guard and both calls use the same original native callee.
+# No template closure is created and the fast call has no njsf attribute.
+# IR-LABEL: function sumArray(
+# IR: %[[CALLEE:[0-9]+]] = LoadPropertyInst {{.*}}"forEach"
+# IR: BranchIfBuiltinInst [HermesBuiltin.arrayPrototypeForEach]: number, %[[CALLEE]]: any,
+# IR: CallInst (:any) %[[CALLEE]]: any, %ArrayPrototypeForEach(): functionCode, true: boolean
+# IR: CallInst (:any) %[[CALLEE]]: any, empty: any, false: boolean
+# IR: PhiInst
+# IR-LABEL: function ArrayPrototypeForEach(
+# IR: CallBuiltinInst {{.*}}[HermesBuiltin.toObject]
+# IR: CallBuiltinInst {{.*}}[HermesBuiltin.toLength]
+# IR: CallBuiltinInst {{.*}}[HermesBuiltin.requireCallable]
+# IR: BinaryInInst
+
+# The fallback remains a native call. The fast loop contains the callback's
+# addition, rather than a call to that callback.
+# OPT-LABEL: function sumArray(
+# OPT: BranchIfBuiltinInst [HermesBuiltin.arrayPrototypeForEach]
+# OPT: CallInst
+# OPT: CallBuiltinInst {{.*}}[HermesBuiltin.toObject]
+# OPT: CallBuiltinInst {{.*}}[HermesBuiltin.toLength]
+# OPT: BinaryInInst
+# OPT-NOT: CallInst
+# OPT: BinaryAddInst
+# OPT-NOT: CallInst
+# OPT: function_end
+
+# LOWER: BranchIfBuiltinInst [HermesBuiltin.arrayPrototypeForEach]
+# BC: JmpBuiltinIs{{(Not)?}}
+# SUM: 6
+# OUT: PASS 33 builtin forEach checks
